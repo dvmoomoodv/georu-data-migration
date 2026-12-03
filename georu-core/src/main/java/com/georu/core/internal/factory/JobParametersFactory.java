@@ -318,6 +318,14 @@ public class JobParametersFactory {
             builder.addString("batchId", request.getBatchId().trim(), false);
         }
 
+        // 시간 윈도우 허용 시간대 (enableTimeWindow 와 함께. 리스너 · 재시작 스케줄러가 읽는다)
+        if (Boolean.TRUE.equals(request.getEnableTimeWindow())
+                && com.georu.core.internal.service.RunWindowGuard.validTime(request.getWindowStartTime())
+                && com.georu.core.internal.service.RunWindowGuard.validTime(request.getWindowEndTime())) {
+            builder.addString(com.georu.core.internal.service.RunWindowGuard.PARAM_WINDOW_START, request.getWindowStartTime().trim(), false);
+            builder.addString(com.georu.core.internal.service.RunWindowGuard.PARAM_WINDOW_END, request.getWindowEndTime().trim(), false);
+        }
+
         // 데이터 범위 필터링 파라미터 (startDate, endDate)
         if (request.getStartDate() != null && !request.getStartDate().trim().isEmpty()) {
             builder.addString("startDate", request.getStartDate());

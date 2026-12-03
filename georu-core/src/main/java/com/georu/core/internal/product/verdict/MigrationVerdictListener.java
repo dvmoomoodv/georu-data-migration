@@ -1,6 +1,7 @@
 package com.georu.core.internal.product.verdict;
 
 import com.georu.core.config.TestModeContext;
+import com.georu.core.internal.divide.DivideText;
 import com.georu.core.operation.mapper.ProductRecordMapper;
 import com.georu.core.internal.product.guard.GuardResult;
 import com.georu.core.internal.product.guard.TargetCountService;
@@ -58,16 +59,20 @@ public class MigrationVerdictListener implements JobExecutionListener {
     /** N:1 병합 묶음 합계 확인 */
     private final org.springframework.beans.factory.ObjectProvider<com.georu.core.internal.product.guard.MergeGroupService> mergeGroups;
 
+    /** 재시작된 인스턴스(시간 윈도우로 멈췄다 이어 간 Job)의 이전 실행 건수를 합칠 때 쓴다 (없으면 이번 실행만) */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.batch.core.explore.JobExplorer jobExplorer;
+
     @Override
     public void beforeJob(@NonNull JobExecution jobExecution) {
         try {
             JobParameters p = jobExecution.getJobParameters();
-            if (!isNormal(p)) {
-                return;
+            if (!isNormal(p) || jobExecution.getExecutionContext().containsKey(CTX_TARGET_BEFORE)) {
+                return;   // 재시작: 처음 실행 때 잰 적재 전 건수를 그대로 쓴다 (실행 컨텍스트가 이어진다)
             }
             for (TargetTableResolver.NamedTarget t : targetTableResolver.fanOutTargets(p.getString("pluginName"), p.getString("tableName"))) {
                 Long before = targetCountService.countOrNull(t.dataSource(), t.tableName());
-                if (before != null) {
+                if (before != null && !jobExecution.getExecutionContext().containsKey(CTX_TARGET_BEFORE + "." + t.name())) {
                     jobExecution.getExecutionContext().putLong(CTX_TARGET_BEFORE + "." + t.name(), before);
                 }
             }
@@ -102,11 +107,15 @@ public class MigrationVerdictListener implements JobExecutionListener {
 
         long read = 0, filter = 0, written = 0, writeFailed = 0, skippedByMode = 0, processErrors = 0, skips = 0;
         long retriedFlushes = 0, alreadyPresent = 0;
-        for (StepExecution se : je.getStepExecutions()) {
+        // 멈췄다 이어 간 Job: 실행 건수는 모든 실행을 더하고, 실행 컨텍스트 카운터(이어지는 누적값)는 Step 마다 가장 최근 실행 것만
+        com.georu.core.internal.listener.JobRecordCounts.InstanceSteps steps = com.georu.core.internal.listener.JobRecordCounts.instanceSteps(je, jobExplorer);
+        for (StepExecution se : steps.all()) {
             read += se.getReadCount();
             filter += se.getFilterCount();
             written += se.getWriteCount();
             skips += se.getReadSkipCount() + se.getProcessSkipCount() + se.getWriteSkipCount();
+        }
+        for (StepExecution se : steps.latest()) {
             writeFailed += TestModeContext.getLong(se, TestModeContext.CTX_WRITE_FAILED);
             skippedByMode += TestModeContext.getLong(se, TestModeContext.CTX_WRITE_SKIPPED);
             processErrors += TestModeContext.getLong(se, TestModeContext.CTX_PROCESS_ERRORS);
@@ -135,6 +144,11 @@ public class MigrationVerdictListener implements JobExecutionListener {
 
         boolean completed = je.getStatus() == BatchStatus.COMPLETED;
         List<String> warnings = new ArrayList<>();
+        // 시간 윈도우로 멈췄다 이어 간 사이 원천이 바뀜: Reader 가 멈춘 위치(offset)부터 이어 읽어 행이 빠지거나 겹쳤을 수 있다
+        steps.latest().stream()
+                .map(se -> se.getExecutionContext().getString(com.georu.core.reader.AbstractPagingItemReader.CTX_SOURCE_CHANGED, null))
+                .filter(java.util.Objects::nonNull).findFirst()
+                .ifPresent(c -> warnings.add("멈춘 사이 원천 건수가 바뀜 (" + c + "): 멈춘 위치(offset)부터 이어 읽어 행이 빠지거나 겹쳤을 수 있습니다. 타겟 건수를 확인하세요"));
         if (normal && completed) {
             if (!countSkip && diff != 0) {
                 warnings.add(String.format("기대 건수 %,d (소스 %,d - 필터 %,d) 와 처리 건수 %,d 가 다름 (차이 %,d)", expected, source, filter, processed, diff));
@@ -198,7 +212,22 @@ public class MigrationVerdictListener implements JobExecutionListener {
                 .status(je.getStatus().name()).testMode(testMode).warning(warning).warningReasons(warnings)
                 .sourceCount(source).filterCount(filter).processedCount(processed).diffCount(countSkip ? null : diff)
                 .targetBefore(targetBefore).targetAfter(targetAfter).countCheckSkipped(countSkip)
-                .durationMs(durationMs).errorMessage(firstError(je)).build());
+                .durationMs(durationMs).errorMessage(firstError(je)).divideInfo(divideInfo(p)).build());
+    }
+
+    /**
+     * 날짜 분할 구간 Job 이면 "날짜 분할 3/13구간 · 2025-12-01 ~ 2025-12-31 · 1개월 단위 · 그룹 DIV-…" (테이블 이관 분할 · 시나리오 분할 단계 공통).
+     * 분할 없는 시나리오 단계(구간 1개, 단위 없음)는 null
+     */
+    static String divideInfo(JobParameters p) {
+        String group = p.getString("divideGroupId");
+        String unit = p.getString("divideUnit");
+        if (group == null || unit == null || unit.isBlank() || "-".equals(unit)) {
+            return null;
+        }
+        Long seq = p.getLong("divideSequence"), total = p.getLong("divideTotalCount");
+        return (group.startsWith("SCF-") ? "시나리오 날짜 분할 " : "날짜 분할 ") + seq + "/" + total + "구간 · "
+                + DivideText.period(p.getString("startDate"), p.getString("endDate")) + " · " + unit + " 단위 · 그룹 " + group;
     }
 
     /**

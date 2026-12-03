@@ -3,6 +3,7 @@ package com.georu.core.notification;
 import com.georu.common.monitoring.JobParameterCollector;
 import com.georu.common.monitoring.PerformanceCalculator;
 import com.georu.common.monitoring.BatchResourceMonitor;
+import com.georu.core.internal.divide.DivideText;
 import com.georu.core.product.notice.UiNotificationRecorder;
 import org.springframework.beans.factory.ObjectProvider;
 import io.netty.channel.ChannelOption;
@@ -22,6 +23,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -848,25 +850,37 @@ public class TelegramNotificationService implements NotificationSender {
     public void notifyDateDivideStart(String groupId, String tableName, String pluginName,
                                        int totalRanges, String divideUnit,
                                        String startDate, String endDate) {
+        notifyDateDivideStart(groupId, tableName, pluginName, totalRanges, divideUnit, startDate, endDate, List.of());
+    }
+
+    /**
+     * @param rangeLines 구간 목록 ({@link DivideText#rangeLines}). 비면 목록 없이 보낸다
+     */
+    public void notifyDateDivideStart(String groupId, String tableName, String pluginName,
+                                       int totalRanges, String divideUnit,
+                                       String startDate, String endDate, List<String> rangeLines) {
         try {
-            String message = String.format(
-                "📅 날짜 분할 마이그레이션 시작\n\n" +
-                "🆔 그룹ID: %s\n" +
+            StringBuilder message = new StringBuilder(String.format(
+                "📅 [날짜 분할 이관] 시작\n\n" +
                 "📋 테이블: %s\n" +
                 "🔌 플러그인: %s\n" +
-                "📊 총 분할: %d개\n" +
-                "⏱️ 분할 단위: %s\n" +
-                "📆 기간: %s ~ %s\n" +
+                "📆 기간: %s\n" +
+                "✂️ 분할 기준: %s\n" +
+                "🆔 그룹ID: %s\n" +
                 "🕐 시작시간: %s\n" +
                 "🖥️ 서버: %s",
-                groupId, tableName, pluginName,
-                totalRanges, divideUnit,
-                startDate, endDate,
+                tableName, pluginName,
+                DivideText.period(startDate, endDate),
+                DivideText.basis(divideUnit, totalRanges),
+                groupId,
                 LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
                 getServerInfo()
-            );
+            ));
+            if (rangeLines != null && !rangeLines.isEmpty()) {
+                message.append("\n\n━━━━━━ 📆 구간 ━━━━━━\n").append(String.join("\n", rangeLines));
+            }
 
-            sendTelegramMessage(message);
+            sendTelegramMessage(message.toString());
             log.info("Date divide start notification sent: groupId={}", groupId);
 
         } catch (Exception e) {
@@ -955,6 +969,21 @@ public class TelegramNotificationService implements NotificationSender {
                                           String statusLabel,
                                           long totalProcessedCount, long totalSkippedCount,
                                           long totalDurationMs, String divideUnit) {
+        notifyDateDivideComplete(groupId, tableName, pluginName, totalRanges, successCount, failCount, notRunCount,
+                statusLabel, totalProcessedCount, totalSkippedCount, totalDurationMs, divideUnit, null, null, List.of());
+    }
+
+    /**
+     * @param startDate    분할 기간 시작 (yyyyMMdd). null 이면 기간 줄을 뺀다
+     * @param endDate      분할 기간 끝 (yyyyMMdd, 포함)
+     * @param problemLines 실패 · 미실행 구간 ({@link DivideText#problemLines})
+     */
+    public void notifyDateDivideComplete(String groupId, String tableName, String pluginName,
+                                          int totalRanges, int successCount, int failCount, int notRunCount,
+                                          String statusLabel,
+                                          long totalProcessedCount, long totalSkippedCount,
+                                          long totalDurationMs, String divideUnit,
+                                          String startDate, String endDate, List<String> problemLines) {
         try {
             boolean allSuccess = failCount == 0 && notRunCount == 0;
             String headerEmoji = allSuccess ? "🎉" : "⚠️";
@@ -966,12 +995,13 @@ public class TelegramNotificationService implements NotificationSender {
                 : 0;
 
             String message = String.format(
-                "%s 날짜 분할 마이그레이션 완료\n\n" +
+                "%s [날짜 분할 이관] 완료 - %s\n\n" +
                 "━━━━━━ 📋 작업 정보 ━━━━━━\n" +
                 "🆔 그룹ID: %s\n" +
                 "📋 테이블: %s\n" +
                 "🔌 플러그인: %s\n" +
-                "⏱️ 분할 단위: %s\n\n" +
+                "%s" +
+                "✂️ 분할 기준: %s\n\n" +
                 "━━━━━━ 📊 실행 결과 ━━━━━━\n" +
                 "📊 상태: %s\n" +
                 "✅ 성공: %d / %d 개\n" +
@@ -984,8 +1014,10 @@ public class TelegramNotificationService implements NotificationSender {
                 "🚀 처리속도: %.1f 건/초\n\n" +
                 "🕐 완료시간: %s\n" +
                 "🖥️ 서버: %s",
-                headerEmoji,
-                groupId, tableName, pluginName, divideUnit,
+                headerEmoji, statusText,
+                groupId, tableName, pluginName,
+                startDate == null ? "" : "📆 기간: " + DivideText.period(startDate, endDate) + "\n",
+                DivideText.basis(divideUnit, totalRanges),
                 statusText,
                 successCount, totalRanges,
                 failCount,
@@ -998,6 +1030,9 @@ public class TelegramNotificationService implements NotificationSender {
                 getServerInfo()
             );
 
+            if (problemLines != null && !problemLines.isEmpty()) {
+                message += "\n\n━━━━━━ ⚠️ 실패·미실행 구간 ━━━━━━\n" + String.join("\n", problemLines);
+            }
             sendTelegramMessage(message);
             log.info("Date divide complete notification sent: groupId={}, success={}/{}",
                 groupId, successCount, totalRanges);

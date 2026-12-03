@@ -46,6 +46,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -230,6 +231,8 @@ class ScenarioRunServiceTest {
         assertThat(g.getValue().getUnitTotal()).isEqualTo(1);
         assertThat(g.getValue().getOnUnitFailure()).isEqualTo("STOP");
         assertThat(g.getValue().getOnStepStop()).isEqualTo("STOP_ALL");
+        // 백그라운드 실행이 끝난 뒤에 다시 스텁한다 (실행 스레드가 mock 을 쓰는 동안 스텁하면 가끔 엉뚱한 호출에 붙는다)
+        verify(groups, timeout(5000)).finish(eq(groupId), any(), any());
 
         when(registry.find("x")).thenReturn(Optional.of(new ScenarioRegistry.Entry(d, "x.json", List.of(), false)));
         assertThatThrownBy(() -> service.run("x", new ScenarioRunRequest())).isInstanceOf(IllegalStateException.class);

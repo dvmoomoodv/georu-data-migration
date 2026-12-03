@@ -21,7 +21,7 @@ public enum DateDivideUnit {
     
     DAY("d", "일"),
     WEEK("w", "주"),
-    MONTH("m", "월"),
+    MONTH("m", "개월"),   // "1개월" (1월로 읽히지 않게)
     YEAR("y", "년");
 
     private final String suffix;

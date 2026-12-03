@@ -101,8 +101,8 @@ curl -u admin:<비밀번호> -X POST http://localhost:8083/api/migrate/table \
 
 ```groovy
 dependencies {
-    implementation 'com.georu:georu-spring-boot-starter:0.0.1'
-    testImplementation 'com.georu:georu-test:0.0.1'
+    implementation 'com.georu:georu-spring-boot-starter:0.0.2'
+    testImplementation 'com.georu:georu-test:0.0.2'
 }
 ```
 

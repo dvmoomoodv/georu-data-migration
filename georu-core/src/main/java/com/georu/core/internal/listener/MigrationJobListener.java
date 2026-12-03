@@ -111,7 +111,10 @@ public class MigrationJobListener implements JobExecutionListener {
             // Job 시작 처리
             migrationJobService.updateJobStatus(migrationId, "RUNNING");
             migrationJobService.updateCurrentStep(migrationId, "INIT", "JOB_STARTING");
-            migrationJobService.updateStartTime(migrationId, LocalDateTime.now());
+            boolean resumed = isResume(jobExecution);
+            if (!resumed) {
+                migrationJobService.updateStartTime(migrationId, LocalDateTime.now());   // 이어 간 실행은 처음 시작 시각을 지킨다
+            }
             migrationJobService.updateServerInfo(migrationId);
 
             // 병렬 처리 정보 업데이트
@@ -123,7 +126,8 @@ public class MigrationJobListener implements JobExecutionListener {
 
             // 텔레그램 시작 알림 (묶음 실행·날짜 분할·시나리오 단위에는 테이블별 시작 알림을 보내지 않는다 - 그룹 시작·끝 알림으로 대신)
             if (jobExecution.getJobParameters().getString("batchId") == null
-                    && jobExecution.getJobParameters().getString("divideGroupId") == null) try {
+                    && jobExecution.getJobParameters().getString("divideGroupId") == null
+                    && !resumed && !outsideTimeWindow(jobExecution)) try {
                 String tableName = jobExecution.getJobParameters().getString("tableName", "unknown");
                 String testMode = jobExecution.getJobParameters().getString("testMode", "NORMAL");
                 String chunkSizeStr = jobExecution.getJobParameters().getString("chunkSize", "1000");
@@ -153,6 +157,22 @@ public class MigrationJobListener implements JobExecutionListener {
             log.error("Failed to initialize migration job: {}", migrationId, e);
             migrationLogService.logError(migrationId, "INIT", "Job initialization failed", e);
         }
+    }
+
+    private org.springframework.batch.core.explore.JobExplorer jobExplorer() {
+        return applicationContext.getBeanProvider(org.springframework.batch.core.explore.JobExplorer.class).getIfAvailable();
+    }
+
+    /** 같은 인스턴스의 이전 실행이 있으면 이어 간 실행 (시간 윈도우로 멈췄다 같은 파라미터로 다시 낸 Job) */
+    private boolean isResume(JobExecution jobExecution) {
+        org.springframework.batch.core.explore.JobExplorer explorer = jobExplorer();
+        return explorer != null && jobExecution.getJobInstance() != null && explorer.getJobExecutions(jobExecution.getJobInstance()).size() > 1;
+    }
+
+    /** 허용 시간대 밖이라 곧 멈출 실행 (WindowedJobListener 가 STOPPING 으로 둔다) - 시작 알림을 보내지 않는다 */
+    private boolean outsideTimeWindow(JobExecution jobExecution) {
+        com.georu.core.internal.service.RunWindowGuard guard = applicationContext.getBeanProvider(com.georu.core.internal.service.RunWindowGuard.class).getIfAvailable();
+        return guard != null && !guard.isAllowedNow(jobExecution.getJobParameters());
     }
 
     /**
@@ -209,7 +229,8 @@ public class MigrationJobListener implements JobExecutionListener {
 
         try {
             // 통계 계산 (Step 리스너·전략과 같은 식. 실패 건수 자리에 skip 수를 넣지 않는다)
-            JobRecordCounts counts = JobRecordCounts.of(jobExecution);
+            // 시간 윈도우로 멈췄다 이어 간 Job 은 이전 실행 건수까지 합친다 (완료 판정과 같은 기준)
+            JobRecordCounts counts = JobRecordCounts.of(JobRecordCounts.instanceSteps(jobExecution, jobExplorer()));
             // 완료 로그용 원래 값 (Write = 큐에 넘긴 건수, Skip = Writer skip)
             long totalRead = counts.source();
             long totalWrite = jobExecution.getStepExecutions().stream().mapToLong(StepExecution::getWriteCount).sum();

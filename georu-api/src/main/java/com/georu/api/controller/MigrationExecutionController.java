@@ -330,6 +330,12 @@ public class MigrationExecutionController implements MigrationSchedulerService.S
 
             // 날짜 분할 요청: 기간을 소스 SQL 규약(yyyyMMdd)으로 맞추고 실패 정책을 확인한다
             if (Boolean.TRUE.equals(request.getEnableDateDivision())) {
+                // 분할 기간은 필수 - 빠지면 분할 없이 전체를 한 번에 돌게 되므로 막는다
+                if (request.getStartDate() == null || request.getStartDate().isBlank()
+                        || request.getEndDate() == null || request.getEndDate().isBlank()) {
+                    return ResponseEntity.badRequest().body(ApiResponse.error("INVALID_DATE_DIVIDE_CONFIG",
+                            "날짜 분할은 분할 시작일 · 종료일(startDate · endDate)이 필요합니다"));
+                }
                 try {
                     request.setStartDate(com.georu.core.internal.divide.DateInputs.toYmd(request.getStartDate()));
                     request.setEndDate(com.georu.core.internal.divide.DateInputs.toYmd(request.getEndDate()));

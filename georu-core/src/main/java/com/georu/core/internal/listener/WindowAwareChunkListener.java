@@ -40,8 +40,7 @@ public class WindowAwareChunkListener implements ChunkListener {
             .getStepExecution().getJobExecution().getJobParameters();
         
         // JobParameters에서 enableTimeWindow 설정 확인
-        boolean enableTimeWindow = Boolean.parseBoolean(
-            jobParameters.getString("enableTimeWindow", "false"));
+        boolean enableTimeWindow = RunWindowGuard.enabled(jobParameters);
         
         String jobName = context.getStepContext().getJobName();
         String stepName = context.getStepContext().getStepName();
@@ -55,19 +54,19 @@ public class WindowAwareChunkListener implements ChunkListener {
         }
         
         // 시간 윈도우 검증
-        if (!runWindowGuard.isAllowedNow(enableTimeWindow)) {
+        if (!runWindowGuard.isAllowedNow(jobParameters)) {
             // 금지 시간대 진입 - 현재 청크 완료 후 Job 중단
             context.getStepContext().getStepExecution().setTerminateOnly();
             
-            String statusInfo = runWindowGuard.getStatusInfo();
+            String statusInfo = runWindowGuard.getStatusInfo(jobParameters);
             log.warn("🛑 Time window restriction detected - Job will terminate after current chunk completion");
             log.warn("🛑 Job: {}, Step: {}, Table: {}, Status: {}", 
                     jobName, stepName, tableName, statusInfo);
             
             // 중단 사유를 Job 실행 컨텍스트에 기록
             context.getStepContext().getStepExecution().getJobExecution()
-                .getExecutionContext().putString("terminationReason", 
-                "Time window restriction - entered forbidden time zone");
+                .getExecutionContext().putString(RunWindowGuard.STOP_REASON_KEY,
+                RunWindowGuard.STOP_REASON + " - outside allowed time (" + statusInfo + ")");
             
             log.info("📝 Termination reason recorded in job execution context");
         } else {
@@ -86,8 +85,7 @@ public class WindowAwareChunkListener implements ChunkListener {
         JobParameters jobParameters = context.getStepContext()
             .getStepExecution().getJobExecution().getJobParameters();
         
-        boolean enableTimeWindow = Boolean.parseBoolean(
-            jobParameters.getString("enableTimeWindow", "false"));
+        boolean enableTimeWindow = RunWindowGuard.enabled(jobParameters);
         
         String jobName = context.getStepContext().getJobName();
         String stepName = context.getStepContext().getStepName();
@@ -126,8 +124,7 @@ public class WindowAwareChunkListener implements ChunkListener {
         JobParameters jobParameters = context.getStepContext()
             .getStepExecution().getJobExecution().getJobParameters();
         
-        boolean enableTimeWindow = Boolean.parseBoolean(
-            jobParameters.getString("enableTimeWindow", "false"));
+        boolean enableTimeWindow = RunWindowGuard.enabled(jobParameters);
         
         String jobName = context.getStepContext().getJobName();
         String stepName = context.getStepContext().getStepName();
@@ -167,14 +164,13 @@ public class WindowAwareChunkListener implements ChunkListener {
         JobParameters jobParameters = context.getStepContext()
             .getStepExecution().getJobExecution().getJobParameters();
         
-        boolean enableTimeWindow = Boolean.parseBoolean(
-            jobParameters.getString("enableTimeWindow", "false"));
+        boolean enableTimeWindow = RunWindowGuard.enabled(jobParameters);
         
         if (!enableTimeWindow) {
             return "TimeWindow: DISABLED";
         }
         
-        boolean allowed = runWindowGuard.isAllowedNow(enableTimeWindow);
+        boolean allowed = runWindowGuard.isAllowedNow(jobParameters);
         String statusInfo = runWindowGuard.getStatusInfo();
         
         return String.format("TimeWindow: %s, Details: %s",

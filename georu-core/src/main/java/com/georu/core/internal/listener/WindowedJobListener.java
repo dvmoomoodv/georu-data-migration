@@ -6,6 +6,8 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
 
+import org.springframework.batch.core.BatchStatus;
+import org.springframework.batch.core.ExitStatus;
 import org.springframework.batch.core.JobExecution;
 import org.springframework.batch.core.JobExecutionListener;
 import org.springframework.batch.core.JobParameters;
@@ -13,135 +15,63 @@ import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Component;
 
 /**
- * 시간 윈도우 기반 Job 실행 제어 리스너
- * 
- * Job 시작 전에 현재 시간이 허용된 시간 윈도우 내에 있는지 확인하고,
- * 금지 시간대인 경우 Job 실행을 차단합니다.
- * 
- * 동작 방식:
- * 1. beforeJob: Job 시작 전 시간 윈도우 검증
- * 2. afterJob: Job 완료 후 상태 로깅
- * 
- * 시간 윈도우 제어는 JobParameters의 "enableTimeWindow" 값에 따라 결정됩니다.
+ * 시간 윈도우 Job 리스너 (enableTimeWindow 가 켜진 Job).
+ *
+ * <ul>
+ *   <li>beforeJob: 지금이 허용 시간대가 아니면 실패로 끝내지 않고 '멈춤(시간 윈도우 대기)' 으로 둔다 - STOPPING 이면 Spring Batch 가
+ *       첫 단계 전에 STOPPED 로 끝낸다. 재시작 스케줄러(WindowedScheduler)나 날짜 분할 그룹이 허용 시간대에 같은 파라미터로 이어서 돌린다.</li>
+ *   <li>afterJob: 시간 윈도우로 멈춘 실행(시작 전 대기 · 도중 중지)에 전용 종료 코드 {@link RunWindowGuard#EXIT_CODE} 를 붙인다.</li>
+ * </ul>
  */
 @Component
 @RequiredArgsConstructor
 @Slf4j
 public class WindowedJobListener implements JobExecutionListener {
-    
+
     private final RunWindowGuard runWindowGuard;
-    
-    /**
-     * Job 실행 전 시간 윈도우 검증
-     * 
-     * @param jobExecution Job 실행 정보
-     * @throws RuntimeException 금지 시간대인 경우 예외 발생
-     */
+
     @Override
     public void beforeJob(@NonNull JobExecution jobExecution) {
         JobParameters jobParameters = jobExecution.getJobParameters();
-        
-        // JobParameters에서 enableTimeWindow 설정 확인
-        boolean enableTimeWindow = Boolean.parseBoolean(
-            jobParameters.getString("enableTimeWindow", "false"));
-        
         String jobName = jobExecution.getJobInstance().getJobName();
         String tableName = jobParameters.getString("tableName", "unknown");
-        
-        log.info("🕐 Time window check for Job: {} (table: {}, enableTimeWindow: {})", 
-                jobName, tableName, enableTimeWindow);
-        
-        // 시간 윈도우 검증
-        if (!runWindowGuard.isAllowedNow(enableTimeWindow)) {
-            String statusInfo = runWindowGuard.getStatusInfo();
-            String errorMessage = String.format(
-                "🛑 Job execution not allowed in current time window. Job: %s, Table: %s, Status: %s", 
-                jobName, tableName, statusInfo);
-            
-            log.error(errorMessage);
-            
-            // Job 실행 차단을 위한 예외 발생
-            throw new RuntimeException(errorMessage);
+
+        if (!runWindowGuard.isAllowedNow(jobParameters)) {
+            String statusInfo = runWindowGuard.getStatusInfo(jobParameters);
+            log.warn("⏸️ 허용 시간대 밖이라 시작하지 않고 멈춤(시간 윈도우 대기). Job: {}, Table: {}, Status: {}", jobName, tableName, statusInfo);
+            jobExecution.getExecutionContext().putString(RunWindowGuard.STOP_REASON_KEY,
+                    RunWindowGuard.STOP_REASON + " - outside allowed time at start (" + statusInfo + ")");
+            jobExecution.setStatus(BatchStatus.STOPPING);
+            return;
         }
-        
-        log.info("✅ Time window check passed for Job: {} (table: {})", jobName, tableName);
-        
-        // Job 시작 로그
-        log.info("🚀 Starting migration job: {} for table: {} with timeWindow: {}", 
-                jobName, tableName, enableTimeWindow);
+        // 허용 시간대 안에서 시작: 지난 실행의 멈춤 사유가 실행 컨텍스트에 이어져 왔으면 지운다 (이번 실행을 사람이 멈춰도 자동 재개되지 않게)
+        jobExecution.getExecutionContext().remove(RunWindowGuard.STOP_REASON_KEY);
+        log.info("🚀 Starting migration job: {} for table: {} (timeWindow: {})", jobName, tableName, RunWindowGuard.enabled(jobParameters));
     }
-    
-    /**
-     * Job 실행 완료 후 처리
-     * 
-     * @param jobExecution Job 실행 정보
-     */
+
     @Override
     public void afterJob(@NonNull JobExecution jobExecution) {
+        // 시간 윈도우로 멈춘 실행 표시: 전용 종료 코드 + 사유 (시작 전 멈춤은 실행 컨텍스트가 저장되지 않으므로 재시작 스케줄러는 종료 코드로 찾는다)
+        if (jobExecution.getStatus() == BatchStatus.STOPPED && jobExecution.getExecutionContext().containsKey(RunWindowGuard.STOP_REASON_KEY)) {
+            String reason = jobExecution.getExecutionContext().getString(RunWindowGuard.STOP_REASON_KEY);
+            jobExecution.setExitStatus(jobExecution.getExecutionContext().containsKey(RunWindowGuard.CTX_RESUME_UNSUPPORTED)
+                    ? new ExitStatus(ExitStatus.STOPPED.getExitCode(), reason + " - 이 Reader 는 읽은 위치를 남기지 못해 자동으로 이어 가지 않습니다 (다시 실행 필요)")
+                    : new ExitStatus(RunWindowGuard.EXIT_CODE, reason));
+        }
         JobParameters jobParameters = jobExecution.getJobParameters();
         String jobName = jobExecution.getJobInstance().getJobName();
         String tableName = jobParameters.getString("tableName", "unknown");
-        boolean enableTimeWindow = Boolean.parseBoolean(
-            jobParameters.getString("enableTimeWindow", "false"));
-        
-        String status = jobExecution.getStatus().toString();
-        String exitCode = jobExecution.getExitStatus().getExitCode();
-        
-        // Job 완료 로그
-        if (jobExecution.getStatus().isUnsuccessful()) {
-            log.error("❌ Migration job failed: {} for table: {} (status: {}, exitCode: {}, timeWindow: {})", 
-                    jobName, tableName, status, exitCode, enableTimeWindow);
-            
-            // 실패 원인이 시간 윈도우 관련인지 확인
-            if (jobExecution.getAllFailureExceptions() != null) {
-                for (Throwable exception : jobExecution.getAllFailureExceptions()) {
-                    if (exception.getMessage() != null && 
-                        exception.getMessage().contains("time window")) {
-                        log.error("🕐 Job failed due to time window restriction: {}", 
-                                exception.getMessage());
-                        break;
-                    }
-                }
-            }
+
+        if (RunWindowGuard.isTimeWindowStop(jobExecution)) {
+            log.warn("⏸️ 시간 윈도우로 멈춤 - 허용 시간대에 이어서 실행: {} (table: {}, {})", jobName, tableName, jobExecution.getExitStatus().getExitDescription());
+        } else if (jobExecution.getStatus().isUnsuccessful()) {
+            log.error("❌ Migration job failed: {} for table: {} (status: {}, exitCode: {})",
+                    jobName, tableName, jobExecution.getStatus(), jobExecution.getExitStatus().getExitCode());
         } else {
-            log.info("✅ Migration job completed successfully: {} for table: {} (status: {}, timeWindow: {})", 
-                    jobName, tableName, status, enableTimeWindow);
+            log.info("✅ Migration job completed successfully: {} for table: {} (status: {})", jobName, tableName, jobExecution.getStatus());
         }
-        
-        // 실행 시간 정보
         if (jobExecution.getStartTime() != null && jobExecution.getEndTime() != null) {
-            //long durationMs = jobExecution.getEndTime().getTime() - jobExecution.getStartTime().getTime();
-            long durationMs = Duration.between(jobExecution.getStartTime(), jobExecution.getEndTime()).toMillis();
-            log.info("⏱️ Job execution time: {} ms for table: {}", durationMs, tableName);
-        }
-        
-        // 현재 시간 윈도우 상태 로깅
-        if (enableTimeWindow) {
-            String statusInfo = runWindowGuard.getStatusInfo();
-            log.info("🕐 Current time window status: {}", statusInfo);
-        }
-    }
-    
-    /**
-     * Job 실행 중 예외 발생 시 처리
-     * 
-     * @param jobExecution Job 실행 정보
-     * @param ex 발생한 예외
-     */
-    public void onJobExecutionException(JobExecution jobExecution, RuntimeException ex) {
-        JobParameters jobParameters = jobExecution.getJobParameters();
-        String jobName = jobExecution.getJobInstance().getJobName();
-        String tableName = jobParameters.getString("tableName", "unknown");
-        
-        log.error("💥 Job execution exception occurred: {} for table: {}", jobName, tableName, ex);
-        
-        // 시간 윈도우 관련 예외인지 확인
-        if (ex.getMessage() != null && ex.getMessage().contains("time window")) {
-            log.error("🕐 Exception is related to time window restriction");
-            
-            // 시간 윈도우 상태 정보 로깅
-            String statusInfo = runWindowGuard.getStatusInfo();
-            log.error("🕐 Time window status at exception: {}", statusInfo);
+            log.info("⏱️ Job execution time: {} ms for table: {}", Duration.between(jobExecution.getStartTime(), jobExecution.getEndTime()).toMillis(), tableName);
         }
     }
 }

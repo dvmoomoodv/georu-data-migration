@@ -28,6 +28,9 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
       SERVER_PORT: "8081"
       GEORU_ADMIN_RESET_PASSWORD: ${GEORU_ADMIN_RESET_PASSWORD:-false} # 관리자 비밀번호를 잊었을 때만 true 로 한 번 기동 → 계정 삭제 → 초기 설정 화면(/setup). 끝나면 되돌린다
+      # 시간 윈도우로 멈춘 Job 을 허용 시간대에 이어서 돌리는 재시작 스케줄러 (기본 꺼짐 · 10분 주기). 시험: GEORU_SCHEDULER_ENABLED=true GEORU_SCHEDULER_CRON="0 * * * * *"
+      GEORU_SCHEDULER_ENABLED: ${GEORU_SCHEDULER_ENABLED:-false}
+      GEORU_SCHEDULER_CRON: ${GEORU_SCHEDULER_CRON:-0 0/10 * * * *}
       JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=70.0 -XX:+UseZGC -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Seoul -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/logs/heapdump.hprof -XX:+ExitOnOutOfMemoryError -Xlog:gc*:file=/app/logs/gc.log:time,uptime,level,tags:filecount=5,filesize=10m}
 
       # 운영저장소: 내장 H2 파일 (application-docker.yml 기본값 → /app/data/operation/migops.mv.db, 볼륨 보존). OPERATION_DB_URL 미지정.

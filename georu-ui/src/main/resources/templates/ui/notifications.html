@@ -7,7 +7,7 @@
     <div class="page-head"><h1>알림</h1><p class="page-desc">텔레그램과 같은 내용 · 텔레그램 전송이 안 되어도 여기에는 남습니다</p></div>
     <div class="card">
         <div class="card-head"><h2>알림 목록 <span class="small muted" id="summary"></span></h2>
-            <div class="inline"><label class="check switch"><input type="checkbox" id="auto" data-refresh-ignore checked> 15초 자동 갱신</label> <button class="btn sm" id="markRead">모두 읽음</button> <a class="btn sm" href="/ui/guide?name=telegram" title="알림 메시지 유형 안내서">메시지 유형</a></div></div>
+            <div class="inline"><span class="small muted">자동 갱신 <span data-refresh-label></span></span> <button class="btn sm" id="markRead">모두 읽음</button> <a class="btn sm" href="/ui/guide?name=telegram" title="알림 메시지 유형 안내서">메시지 유형</a></div></div>
         <div class="toolbar">
             <input class="w-lg ico-search" id="fQ" placeholder="검색: 제목·내용·테이블명·migrationId" autocomplete="off">
             <input class="w-sm" type="date" id="fFrom" title="시작일"> ~ <input class="w-sm" type="date" id="fTo" title="종료일 (그날 포함)">
@@ -32,7 +32,7 @@
   const { get, esc, badge, fmtDate, toast, $ } = UI;
   const CAT = { TABLE_RESULT: '테이블 결과', BATCH_SUMMARY: '묶음 요약', EXISTING_DATA: '기존 데이터', PRECHECK_BLOCK: '점검 차단', INCOMPLETE_CODE: '미완 코드', SYSTEM: '시스템', GENERAL: '기타' };
   const HELP = { EXISTING_DATA: 'existing-data', PRECHECK_BLOCK: 'precheck', INCOMPLETE_CODE: 'incomplete-code', TABLE_RESULT: 'count-mismatch', BATCH_SUMMARY: 'where-to-look', SYSTEM: 'app-restart' };
-  let rows = [], timer = null, selId = null;   // selId: 알림 내용 패널에 띄운 알림 (자동 갱신 뒤에도 고른 표시 유지)
+  let rows = [], selId = null;   // selId: 알림 내용 패널에 띄운 알림 (자동 갱신 뒤에도 고른 표시 유지)
   async function load() {
     const q = new URLSearchParams({ limit: $('#fLimit').value });
     if ($('#fQ').value.trim()) q.set('q', $('#fQ').value.trim());
@@ -118,8 +118,7 @@
   ['fLevel', 'fCategory', 'fLimit'].forEach(id => $('#' + id).onchange = load);
   function updateSummary() { const u = rows.filter(n => UI.notiRead.isUnread(n)).length; $('#summary').textContent = $('#summary').textContent.replace(/\(읽지 않음 \d+\)/, `(읽지 않음 ${u})`); }
   $('#markRead').onclick = () => { if (rows.length) { UI.notiSeen.set(Math.max(...rows.map(r => r.id))); UI.refreshNotiBadge(); render(); toast('읽음 처리했습니다', 'ok'); } };
-  $('#auto').onchange = (e) => { if (e.target.checked) timer = setInterval(load, 15000); else { clearInterval(timer); timer = null; } };
-  load(); timer = setInterval(load, 15000);
+  UI.every(load);   // 바로 한 번 읽고 GNB 자동 갱신 주기마다
 })();
 </script>
 </body>

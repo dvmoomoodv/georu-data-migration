@@ -28,8 +28,8 @@
 | SourceDto / TargetDto | Reader 출력(=Processor 입력) / Processor 출력(=Writer 입력). 둘 다 TOBE 컬럼명 | 코드, DDL → 자바 모델 |
 | 운영저장소 | Spring Batch 메타와 이력·청크·점검·알림을 두는 DB. 기본 H2 파일 | 이력, 시스템 |
 | 배치 ID (batchId) | 실행 목록 한 번 실행의 묶음 키. 끝날 때 요약 알림 1회 | 알림 |
-| 기간 조건 / 날짜 분할 | startDate/endDate 로 범위를 걸고, dateDivideUnit(1d/1w/1m/1y) 로 나눠 실행 | 테이블 이관 실행 |
+| 데이터 기간 / 날짜 분할 | startDate/endDate 로 소스 범위를 걸고(데이터 기간), 날짜 분할은 그 기간(필수)을 dateDivideUnit(1d/1w/1m/1y) 로 나눠 구간마다 Job 을 돌린다 | 테이블 이관 실행 |
 | 시나리오 이관 | 정의 파일 순서대로 단계(테이블) → 날짜 구간 → Job 을 서버가 하나씩 실행. 실패 시 멈춤이 기본(onUnitFailure·onStepStop) | 시나리오 이관 실행 |
 | 실행 그룹 | 날짜 분할(DIV-)·시나리오(SCF-) 실행 1회. 판정 전체 성공/부분 성공/실패, 성공·실패·차단·미실행 횟수 | 이력 › 실행 그룹 |
-| 시간 윈도우 | 업무시간에는 멈추고 밖에서 돌리는 설정 | 테이블 이관 실행 |
+| 시간 윈도우 | 실행해도 되는 시각을 정하는 설정(`enableTimeWindow` + 허용 시간대 `windowStartTime~windowEndTime`). 밖이면 멈춰 기다렸다가(STOPPED) 허용 시간대에 멈춘 곳부터 이어서 돈다 - 날짜 분할 · 시나리오는 그룹이 기다렸다 이어 가고, 테이블 하나는 재시작 스케줄러(`georu.scheduler.enabled`)가 이어 준다. 서버 금지 시간대 `georu.run-window` 도 함께 지킨다. 데이터 기간과 무관 | 테이블 이관 실행 · 시나리오 |
 | WRITER_TEST 정리 | 샘플 적재 100건(MIG-TEST)을 NORMAL 전에 사람이 지우는 일. 제품은 지우지 않는다 | 수작업 정리 안내서 |

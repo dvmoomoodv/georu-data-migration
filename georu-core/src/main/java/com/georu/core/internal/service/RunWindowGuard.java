@@ -3,12 +3,16 @@ package com.georu.core.internal.service;
 import com.georu.core.internal.config.RunWindowProps;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.batch.core.BatchStatus;
+import org.springframework.batch.core.JobExecution;
+import org.springframework.batch.core.JobParameters;
 import org.springframework.stereotype.Component;
 
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.regex.Pattern;
 
 /**
  * 시간 윈도우 기반 배치 실행 제어 가드
@@ -32,6 +36,77 @@ public class RunWindowGuard {
      */
     private volatile LocalDateTime lastForbiddenToAllowedTransition;
     
+    /** 시간 윈도우 Job 파라미터 이름: 켜기 · 요청 허용 시작 · 끝(HH:mm) */
+    public static final String PARAM_ENABLE = "enableTimeWindow";
+    public static final String PARAM_WINDOW_START = "windowStartTime";
+    public static final String PARAM_WINDOW_END = "windowEndTime";
+    private static final Pattern HH_MM = Pattern.compile("([01]\\d|2[0-3]):[0-5]\\d");
+
+    /** 시간 윈도우로 멈춘 실행의 표시: 사유를 남기는 Job 실행 컨텍스트 키 · 사유 앞부분, 그리고 종료 코드 (WindowedJobListener.afterJob 이 붙임) */
+    public static final String STOP_REASON_KEY = "terminationReason";
+    public static final String STOP_REASON = "Time window restriction";
+    public static final String EXIT_CODE = "STOPPED_TIME_WINDOW";
+    /** Step 이 읽은 위치를 남기지 못하는 Reader(ItemStream 아님)로 돌았다는 표시 (Job 실행 컨텍스트). 도중에 멈추면 자동으로 이어 가지 않는다 */
+    public static final String CTX_RESUME_UNSUPPORTED = "georu.timeWindow.resumeUnsupported";
+
+    /** 시간 윈도우 때문에 멈춰 이어 갈 실행인지 (시작 전 대기 · 도중 중지). WindowedJobListener 가 붙인 전용 종료 코드로만 본다 */
+    public static boolean isTimeWindowStop(JobExecution e) {
+        return e != null && e.getStatus() == BatchStatus.STOPPED && EXIT_CODE.equals(e.getExitStatus().getExitCode());
+    }
+
+    /** Job 파라미터의 enableTimeWindow (없으면 false) */
+    public static boolean enabled(JobParameters p) {
+        return Boolean.parseBoolean(p.getString(PARAM_ENABLE, "false"));
+    }
+
+    /**
+     * Job 파라미터 기준 실행 허용 여부: enableTimeWindow 가 켜져 있으면 요청 허용 시간대(windowStartTime~windowEndTime)와
+     * 서버 금지 시간대(georu.run-window, 켜져 있을 때)를 둘 다 지킨다
+     */
+    public boolean isAllowedNow(JobParameters p) {
+        if (!enabled(p)) {
+            return true;
+        }
+        String start = p.getString(PARAM_WINDOW_START), end = p.getString(PARAM_WINDOW_END);
+        if (!inRequestWindow(LocalTime.now(), start, end)) {
+            log.info("🔴 Execution not allowed: outside requested window {}~{}", start, end);
+            return false;
+        }
+        return isAllowedNow(true);   // 서버 금지 시간대 (꺼져 있으면 허용)
+    }
+
+    /** 요청 허용 시간대 안인지 (끝 시각 미포함). 둘 중 하나라도 비었거나 같으면 제한 없음. 21:00~07:00 처럼 시작이 늦으면 자정을 넘는다 */
+    static boolean inRequestWindow(LocalTime now, String start, String end) {
+        if (!validTime(start) || !validTime(end)) {
+            return true;   // 형식은 요청 검증(TableMigrationRequest)에서 막는다. 여기까지 오면 제한하지 않음
+        }
+        LocalTime s = LocalTime.parse(start.trim()), e = LocalTime.parse(end.trim());
+        return s.equals(e) || inRange(now, s, e, false);
+    }
+
+    /** 시작 ~ 끝 구간 안인지 (시작 포함, inclusiveEnd 면 끝도 포함). 시작이 끝보다 늦으면 자정을 넘는 구간. 서버 금지 시간대 · 요청 허용 시간대 공용 */
+    static boolean inRange(LocalTime now, LocalTime start, LocalTime end, boolean inclusiveEnd) {
+        boolean afterStart = !now.isBefore(start), beforeEnd = inclusiveEnd ? !now.isAfter(end) : now.isBefore(end);
+        return start.isBefore(end) ? afterStart && beforeEnd : afterStart || beforeEnd;
+    }
+
+    /** HH:mm (00:00~23:59) */
+    public static boolean validTime(String v) {
+        return v != null && HH_MM.matcher(v.trim()).matches();
+    }
+
+    /** 허용 시간대 두 칸: 둘 다 비었거나, 둘 다 HH:mm 이고 서로 다름 (같으면 뜻이 모호해 막는다 - 하루 종일이면 시간 윈도우를 끈다) */
+    public static boolean validWindow(String start, String end) {
+        boolean hasStart = start != null && !start.isBlank(), hasEnd = end != null && !end.isBlank();
+        return hasStart == hasEnd && (!hasStart || (validTime(start) && validTime(end) && !start.trim().equals(end.trim())));
+    }
+
+    /** 멈춘 사유 · 로그용: 요청 허용 시간대(있으면) + 서버 시간 윈도우 상태 */
+    public String getStatusInfo(JobParameters p) {
+        String start = p.getString(PARAM_WINDOW_START);
+        return (start != null ? "requested window " + start + "~" + p.getString(PARAM_WINDOW_END) + " · " : "") + getStatusInfo();
+    }
+
     /**
      * 현재 시점에서 배치 실행이 허용되는지 확인
      * 
@@ -134,27 +209,7 @@ public class RunWindowGuard {
             LocalTime start = LocalTime.parse(parts[0].trim());
             LocalTime end = LocalTime.parse(parts[1].trim());
             
-            boolean inRange;
-            
-            if (start.isBefore(end)) {
-                // 일반 구간: 09:00-18:00
-                if (props.isInclusiveEnd()) {
-                    // [시작 포함, 종료 포함]: 09:00:00 <= current <= 18:00:00
-                    inRange = !current.isBefore(start) && !current.isAfter(end);
-                } else {
-                    // [시작 포함, 종료 배타]: 09:00:00 <= current < 18:00:00
-                    inRange = !current.isBefore(start) && current.isBefore(end);
-                }
-            } else {
-                // 자정 래핑 구간: 22:00-06:00 (22시부터 다음날 6시까지)
-                if (props.isInclusiveEnd()) {
-                    // 22:00:00 <= current <= 23:59:59 OR 00:00:00 <= current <= 06:00:00
-                    inRange = !current.isBefore(start) || !current.isAfter(end);
-                } else {
-                    // 22:00:00 <= current <= 23:59:59 OR 00:00:00 <= current < 06:00:00
-                    inRange = !current.isBefore(start) || current.isBefore(end);
-                }
-            }
+            boolean inRange = inRange(current, start, end, props.isInclusiveEnd());
             
             log.debug("🔍 Range check: {} in {}? {} (start={}, end={}, wrapping={})", 
                     current, range, inRange, start, end, start.isAfter(end));

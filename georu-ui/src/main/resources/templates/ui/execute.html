@@ -43,15 +43,23 @@
             <div class="opts mt-8">
                 <details data-opt="tenant"><summary>테넌트 <span class="opt-val" id="optTenant"></span></summary>
                     <div class="mt-8 tenant5"><input id="t1" value="DEFAULT" placeholder="그룹" title="tenantLevel1 (그룹)"><input id="t2" value="DEFAULT" placeholder="계열사" title="tenantLevel2 (계열사)"><input id="t3" value="DEFAULT" placeholder="사업부" title="tenantLevel3 (사업부)"><input id="t4" value="DEFAULT" placeholder="부서" title="tenantLevel4 (부서)"><input id="t5" value="DEFAULT" placeholder="팀" title="tenantLevel5 (팀)"></div><div class="hint">그룹 · 계열사 · 사업부 · 부서 · 팀 - 소스에 단위 컬럼이 없으면 회사명으로 모두 채웁니다</div></details>
-                <details data-opt="period"><summary>기간 · 날짜 분할 <span class="opt-val" id="optPeriod"></span></summary>
+                <details data-opt="period"><summary>기간 · 날짜 분할 · 시간 윈도우 <span class="opt-val" id="optPeriod"></span></summary>
                     <div class="mt-8 f">
-                        <div class="field"><label class="check"><input type="checkbox" id="enableTimeWindow"> 기간 조건 사용</label></div>
+                        <!-- 셋은 서로 다른 기능: 데이터 기간 = 소스 SQL 의 기간 조건, 날짜 분할 = 기간을 나눠 구간마다 Job, 시간 윈도우 = 실행해도 되는 시각 -->
+                        <div class="field full"><b>데이터 기간</b> <span class="small muted">소스 SQL 의 기간 컬럼 조건 (비우면 전체). 날짜 분할을 켜면 분할 기간을 씁니다</span></div>
                         <div class="field"><label>시작일 <span class="muted">(포함)</span></label><input id="startDate" placeholder="YYYYMMDD"></div>
                         <div class="field"><label>종료일 <span class="muted">(포함)</span></label><input id="endDate" placeholder="YYYYMMDD"></div>
-                        <div class="field"><label class="check"><input type="checkbox" id="enableDateDivision"> 날짜 분할 실행</label></div>
-                        <div class="field"><label>분할 단위 <span class="muted">(예: 1d, 2w, 1m, 1y)</span></label><input id="dateDivideUnit" placeholder="1m"></div>
-                        <div class="field"><label>구간이 실패하면</label><select id="onUnitFailure"><option value="STOP">남은 구간 멈춤 (기본)</option><option value="CONTINUE">남은 구간 계속</option></select></div>
-                        <div class="field full small muted">날짜는 소스 SQL 과 같은 YYYYMMDD(종료일 포함)로 맞춰 보냅니다. 분할 실행은 구간마다 Job 1개이고, 결과는 전체 성공 / 부분 성공 / 실패와 성공·실패·미실행 횟수로 남습니다.</div>
+                        <div class="field full"><label class="check"><input type="checkbox" id="enableDateDivision"> <b>날짜 분할 실행</b></label> <span class="small muted">분할 기간을 단위로 나눠 구간마다 Job 1개 (결과는 전체 성공 / 부분 성공 / 실패)</span></div>
+                        <div class="field" data-div><label>분할 시작일 <span class="muted">(포함, 필수)</span></label><input id="divStartDate" placeholder="YYYYMMDD"></div>
+                        <div class="field" data-div><label>분할 종료일 <span class="muted">(포함, 필수)</span></label><input id="divEndDate" placeholder="YYYYMMDD"></div>
+                        <div class="field" data-div><label>분할 단위 <span class="muted">(예: 1d, 2w, 1m, 1y)</span></label><input id="dateDivideUnit" placeholder="1m"></div>
+                        <div class="field" data-div><label>구간이 실패하면</label><select id="onUnitFailure"><option value="STOP">남은 구간 멈춤 (기본)</option><option value="CONTINUE">남은 구간 계속</option></select></div>
+                        <div class="field full small" data-div id="divInfo"></div>
+                        <div class="field full"><label class="check"><input type="checkbox" id="enableTimeWindow"> <b>시간 윈도우</b> (실행 시간대 제한)</label> <span class="small muted">허용 시간대 밖이면 멈춰 기다리고(시작 전이면 시작하지 않음, 도중이면 지금 청크까지), 허용 시간대가 오면 멈춘 곳부터 이어서 돌립니다. 날짜 분할은 그룹이 기다렸다 이어 가고, 테이블 하나는 재시작 스케줄러(georu.scheduler.enabled)가 이어 줍니다. 서버 금지 시간대(georu.run-window)도 함께 지킵니다. 데이터 기간과는 상관없습니다</span></div>
+                        <div class="field" data-tw><label>허용 시작 <span class="muted">(HH:mm)</span></label><input id="windowStartTime" type="time" placeholder="21:00"></div>
+                        <div class="field" data-tw><label>허용 끝 <span class="muted">(이 시각 전까지)</span></label><input id="windowEndTime" type="time" placeholder="07:00"></div>
+                        <div class="field full small muted" data-tw>둘 다 비우면 서버 금지 시간대만 지킵니다. 21:00 ~ 07:00 처럼 끝이 더 이르면 자정을 넘는 구간입니다.</div>
+                        <div class="field full small muted">날짜는 소스 SQL 과 같은 YYYYMMDD(종료일 포함)로 보냅니다.</div>
                     </div></details>
                 <details id="attrDetails" data-opt="attr"><summary>추가 속성 <span class="opt-val" id="attrFilled"></span></summary>
                     <div class="mt-6 small muted">attribute1~25. 테이블별 특화 설정으로 플러그인이 해석합니다. 값이 있는 칸만 요청에 들어갑니다.</div>
@@ -191,8 +199,13 @@
       tenantLevel1: v('t1'), tenantLevel2: v('t2'), tenantLevel3: v('t3'), tenantLevel4: v('t4'), tenantLevel5: v('t5'),
       chunkSize: Number(v('chunkSize') || 200), testMode: mode };
     if (mode !== 'NORMAL' && v('testMaxItems')) req.testMaxItems = Number(v('testMaxItems'));
-    if (checked('enableTimeWindow')) { req.enableTimeWindow = true; if (v('startDate')) req.startDate = v('startDate'); if (v('endDate')) req.endDate = v('endDate'); }
-    if (checked('enableDateDivision')) { req.enableDateDivision = true; if (v('dateDivideUnit')) req.dateDivideUnit = v('dateDivideUnit'); req.onUnitFailure = $('#onUnitFailure').value; }
+    // 데이터 기간과 분할 기간은 JSON 에서 같은 startDate/endDate (분할을 켜면 분할 기간). 시간 윈도우는 날짜와 따로
+    const divOn = checked('enableDateDivision'), twOn = checked('enableTimeWindow');
+    const sd = divOn ? v('divStartDate') : v('startDate'), ed = divOn ? v('divEndDate') : v('endDate');
+    if (sd) req.startDate = sd; if (ed) req.endDate = ed;
+    if (divOn) { req.enableDateDivision = true; if (v('dateDivideUnit')) req.dateDivideUnit = v('dateDivideUnit'); req.onUnitFailure = $('#onUnitFailure').value; }
+    if (twOn) { req.enableTimeWindow = true; if (v('windowStartTime')) req.windowStartTime = v('windowStartTime'); if (v('windowEndTime')) req.windowEndTime = v('windowEndTime'); }
+    periodUi(divOn, twOn, sd, ed);
     let filled = 0;
     for (let i = 1; i <= ATTR_MAX; i++) if (attrVal(i)) { req['attribute' + i] = attrVal(i); filled++; }
     const attrText = filled ? `${filled}개 입력됨` : '';
@@ -215,13 +228,27 @@
     $('#preview').textContent = JSON.stringify(req, null, 2);
     return req;
   }
+  /** 기간 묶음: 분할을 켜면 데이터 기간 칸을 잠그고 분할 칸을, 시간 윈도우를 켜면 허용 시각 칸을 보인다. 분할 기간이 31일 미만이면 나누지 않는다고 알린다 */
+  const ymdDate = (s) => { const d = UI.ymd(String(s || '').replace(/-/g, '')); return /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(d + 'T00:00:00') : null; };
+  function periodUi(divOn, twOn, sd, ed) {
+    document.querySelectorAll('[data-div]').forEach(el => el.style.display = divOn ? '' : 'none');
+    document.querySelectorAll('[data-tw]').forEach(el => el.style.display = twOn ? '' : 'none');
+    ['startDate', 'endDate'].forEach(id => { $('#' + id).disabled = divOn; $('#' + id).title = divOn ? '날짜 분할을 켜면 분할 시작일 · 종료일을 씁니다' : ''; });
+    const a = ymdDate(sd), b = ymdDate(ed), info = $('#divInfo');
+    if (!divOn) { info.textContent = ''; return; }
+    if (!a || !b) { info.innerHTML = '<span class="t-danger">분할 시작일 · 종료일을 YYYYMMDD 로 넣어야 실행할 수 있습니다</span>'; return; }
+    const days = Math.round((b - a) / 86400000);
+    info.innerHTML = days < 0 ? '<span class="t-danger">종료일이 시작일보다 앞입니다</span>'
+      : days < 31 ? `<span class="t-warn">분할 기간이 ${days + 1}일이라 나누지 않고 한 번에 실행됩니다 (31일 이상일 때 나눔)</span>`
+      : `<span class="muted">분할 기간 ${days + 1}일</span>`;
+  }
   /** 단계 표시 · 선택 조건 요약 · 아래 실행 바 · 실행 버튼 (NORMAL 이면 빨간 "NORMAL 실행", cron 이면 "스케줄 등록") */
   function stepUi(req, mode, skipPc, attrText) {
     const t = req.tableName;   // 목록에 있고 실행할 수 있는(ACTIVE) 테이블일 때만 ① 완료
     $('#stepTarget').classList.toggle('done', !!(t && (CATALOG[req.pluginName] || []).includes(t) && stateOf(t) === 'ACTIVE'));
     const lv = [1, 2, 3, 4, 5].map(i => req['tenantLevel' + i] || '(빈 값)');   // 단계 위치가 보이게 다섯 단계를 모두, 모두 DEFAULT 면 비움
     const opt = (key, text) => { const el = $('#' + key); el.textContent = text; el.closest('details').classList.toggle('has-val', !!text); };
-    const period = [req.enableTimeWindow ? `${req.startDate || '…'} ~ ${req.endDate || '…'}` : '', req.enableDateDivision ? `${req.dateDivideUnit || '1m'} 분할` : ''].filter(Boolean).join(' · ');
+    const period = UI.periodText(req).join(' · ');
     opt('optTenant', lv.every(t => t === 'DEFAULT') ? '' : lv.join('.'));
     opt('optPeriod', period);
     opt('optCron', req.cronExpression || '');
@@ -241,8 +268,10 @@
     set('t1', req.tenantLevel1); set('t2', req.tenantLevel2); set('t3', req.tenantLevel3); set('t4', req.tenantLevel4); set('t5', req.tenantLevel5);
     set('chunkSize', req.chunkSize); set('testMaxItems', req.testMaxItems);
     const mode = String(req.testMode || 'WRITER_TEST').toUpperCase(); const r = document.querySelector(`input[name=testMode][value="${mode}"]`); if (r) r.checked = true;
-    $('#enableTimeWindow').checked = !!req.enableTimeWindow; set('startDate', req.startDate); set('endDate', req.endDate);
-    $('#enableDateDivision').checked = !!req.enableDateDivision; set('dateDivideUnit', req.dateDivideUnit);
+    const div = !!req.enableDateDivision;   // 분할이면 startDate/endDate 는 분할 기간 칸으로
+    $('#enableDateDivision').checked = div; set(div ? 'divStartDate' : 'startDate', req.startDate); set(div ? 'divEndDate' : 'endDate', req.endDate); set('dateDivideUnit', req.dateDivideUnit);
+    (div ? ['startDate', 'endDate'] : ['divStartDate', 'divEndDate']).forEach(id => { $('#' + id).value = ''; });   // 안 쓰는 쪽 날짜는 비운다
+    $('#enableTimeWindow').checked = !!req.enableTimeWindow; set('windowStartTime', req.windowStartTime); set('windowEndTime', req.windowEndTime);
     $('#onUnitFailure').value = String(req.onUnitFailure || 'STOP').toUpperCase() === 'CONTINUE' ? 'CONTINUE' : 'STOP';
     let lastAttr = 0;
     for (let i = 1; i <= ATTR_MAX; i++) if (req['attribute' + i] != null && req['attribute' + i] !== '') lastAttr = i;
@@ -320,15 +349,23 @@
   // ---------- 실행/추적 ----------
   async function runningCount() { try { return ((await get('/api/status/running')) || []).length; } catch (e) { return 0; } }
   let gateBusy = false;
-  async function refreshWarn() {
-    const g = await UI.gate();
+  async function refreshWarn(fresh) {
+    const g = await UI.gate(fresh === true);   // 주기 갱신은 상단 칩과 요청을 나눠 쓰고, 제출 직후(true)에는 새로 묻는다
     gateBusy = !!g.busy;
     $('#runningWarn').innerHTML = gateBusy ? `<div class="alert err">단일 실행 규칙: 다른 이관이 끝날 때까지 새 실행은 거절(409)됩니다. 실행 목록은 현재 작업이 끝나면 자동으로 다음을 제출합니다.</div>` : '';
     if (!queueRunning) { $('#submit').disabled = gateBusy; $('#runQueue').disabled = gateBusy; }
+    clearTimeout(warnTimer); if (gateBusy) warnTimer = setTimeout(() => refreshWarn(true), 5000);   // 바쁜 동안만 짧게 (GNB 가 끔이어도 버튼이 풀리게)
   }
-  function validate(req) { if (!req.pluginName || !req.tableName) { toast('플러그인과 테이블을 입력하세요', 'err'); return false; } return true; }
+  let warnTimer = null;
+  function validate(req) {
+    if (!req.pluginName || !req.tableName) { toast('플러그인과 테이블을 입력하세요', 'err'); return false; }
+    if (req.enableDateDivision && (!req.startDate || !req.endDate)) { toast('날짜 분할은 분할 시작일 · 종료일이 필요합니다', 'err'); return false; }
+    if (req.enableTimeWindow && !req.windowStartTime !== !req.windowEndTime) { toast('시간 윈도우 허용 시작 · 끝은 같이 넣거나 둘 다 비웁니다', 'err'); return false; }
+    if (req.enableTimeWindow && req.windowStartTime && req.windowStartTime === req.windowEndTime) { toast('시간 윈도우 허용 시작과 끝이 같습니다', 'err'); return false; }
+    return true;
+  }
   async function confirmRun(req, extraHtml) {
-    const n = (await UI.gate()).busy ? 1 : 0;
+    const n = (await UI.gate(true)).busy ? 1 : 0;
     let html = `<table><tr><th>플러그인</th><td>${esc(req.pluginName)}</td></tr><tr><th>테이블</th><td><b>${esc(req.tableName)}</b></td></tr><tr><th>모드</th><td>${badge(req.testMode)}${req.testMaxItems ? ' 최대 ' + req.testMaxItems + '건' : ''}</td></tr><tr><th>프로파일</th><td>${esc(IS_PRD ? 'prd' : '비운영')}</td></tr>`
       + `<tr><th>자동 점검</th><td>${UI.autoPrecheckLine(UI.autoPrecheckState({ auto: PRECHECK_AUTO, mode: req.testMode, skip: !!req.skipPrecheck }))}</td></tr></table>${extraHtml || ''}`;
     if (req.testMode === 'NORMAL' && req.ignorePrecheckErrors) html += `<div class="mt-8 alert err"><b>점검 차단 무시(ignorePrecheckErrors)</b>를 골랐습니다. 길이 초과 · NOT NULL 위반 값이 그대로 적재될 수 있습니다. 본 이관에서는 쓰지 않는 것이 원칙입니다.</div>`;
@@ -465,10 +502,10 @@
     if (!await confirmRun(req)) return null;
     $('#submit').disabled = true;
     try {
-      const sub = await submit(req); toast(sub.scheduled ? '스케줄로 등록했습니다' : '이관 요청을 접수했습니다', 'ok'); refreshWarn();
+      const sub = await submit(req); toast(sub.scheduled ? '스케줄로 등록했습니다' : '이관 요청을 접수했습니다', 'ok'); refreshWarn(true);
       return await track(req, sub);
     } catch (e) {
-      if (e.data && e.data.status === 'BLOCKED') { renderBlocked(req, e.data); toast(e.plainMessage || e.message, 'err'); refreshWarn(); return null; }
+      if (e.data && e.data.status === 'BLOCKED') { renderBlocked(req, e.data); toast(e.plainMessage || e.message, 'err'); refreshWarn(true); return null; }
       $('#track').innerHTML = `<div class="alert err">요청 실패: ${esc(e.message)}</div>`; toast(e.message, 'err'); return null;
     }
     finally { $('#submit').disabled = false; }
@@ -483,12 +520,13 @@
     const common = {};
     ['tenantLevel1', 'tenantLevel2', 'tenantLevel3', 'tenantLevel4', 'tenantLevel5'].forEach(k => { if (first[k]) common[k] = first[k]; });
     if (first.chunkSize) common.chunkSize = first.chunkSize;
-    const skip = new Set(['pluginName', 'tableName', 'testMode', 'testMaxItems', 'executedBy', 'batchId', 'cronExpression', 'scheduleName', 'executeImmediately', 'enableDateDivision', 'dateDivideUnit', 'onUnitFailure', 'startDate', 'endDate', 'enableTimeWindow']);
+    const skip = new Set(['pluginName', 'tableName', 'testMode', 'testMaxItems', 'executedBy', 'batchId', 'cronExpression', 'scheduleName', 'executeImmediately', 'enableDateDivision', 'dateDivideUnit', 'onUnitFailure', 'startDate', 'endDate', 'enableTimeWindow', 'windowStartTime', 'windowEndTime']);
     const steps = queue.map(q => {
       const r = q.req, st = { plugin: r.pluginName, table: r.tableName }, o = {};
       Object.keys(r).forEach(k => { if (skip.has(k) || r[k] == null || r[k] === '' || r[k] === false) return; if (common[k] !== r[k]) o[k] = r[k]; });
       if (r.enableDateDivision && r.startDate && r.endDate) { st.divide = { unit: r.dateDivideUnit || '1m', startDate: r.startDate, endDate: r.endDate }; if (r.onUnitFailure) st.onUnitFailure = String(r.onUnitFailure).toUpperCase(); }
-      else { if (r.startDate) o.startDate = r.startDate; if (r.endDate) o.endDate = r.endDate; if (r.enableTimeWindow) o.enableTimeWindow = true; }
+      else { if (r.startDate) o.startDate = r.startDate; if (r.endDate) o.endDate = r.endDate; }
+      if (r.enableTimeWindow) { o.enableTimeWindow = true; if (r.windowStartTime) { o.windowStartTime = r.windowStartTime; o.windowEndTime = r.windowEndTime; } }   // 시간 윈도우는 분할과 상관없이
       if (Object.keys(o).length) st.options = o;
       return st;
     });
@@ -547,7 +585,7 @@
       const req = { ...q.req, batchId };
       try {
         // 단일 실행 규칙: 이전 Job 종료 직후 게이트 해제까지 최대 30초 대기 후 제출
-        for (let w = 0; w < 30 && (await UI.gate()).busy; w++) { await new Promise(r => setTimeout(r, 1000)); }
+        for (let w = 0; w < 30 && (await UI.gate(true)).busy; w++) { await new Promise(r => setTimeout(r, 1000)); }
         submitted++;
         const sub = await submit(req); q.migrationId = sub.migrationId; saveQueue();
         const job = await track(req, sub);
@@ -560,7 +598,7 @@
       // 완료(경고)·차단은 계속 진행하고 끝날 때 요약으로 모아 본다. 실패만 멈춘다 (뒤 테이블이 의존할 수 있음)
       if (!['COMPLETED', 'UNKNOWN', 'BLOCKED'].includes(q.state)) { toast(`${q.req.tableName} ${q.state}. 목록 실행을 멈춥니다`, 'err'); break; }
     }
-    queueRunning = false; $('#runQueue').disabled = false; $('#stopQueue').disabled = true; $('#submit').disabled = false; refreshWarn();
+    queueRunning = false; $('#runQueue').disabled = false; $('#stopQueue').disabled = true; $('#submit').disabled = false; refreshWarn(true);
     if (submitted) {
       try {
         const s = await post(`/api/ui/batches/${encodeURIComponent(batchId)}/finish?title=${encodeURIComponent('실행 목록 ' + submitted + '개')}`);
@@ -591,7 +629,7 @@
     } catch (e) { toast('이전 실행 조건을 읽지 못했습니다: ' + e.message, 'err'); }
     history.replaceState(null, '', location.pathname);
   }
-  build(); renderQueue(); refreshWarn(); refreshMapStatus(); setInterval(refreshWarn, 10000);
+  build(); renderQueue(); UI.every(refreshWarn); refreshMapStatus();
   if (qp.get('migrationId')) {   // 결과 다시 보기 딥링크
     const mid = qp.get('migrationId');
     get('/api/ui/jobs/' + encodeURIComponent(mid)).then(d => { const j = d.job || {};

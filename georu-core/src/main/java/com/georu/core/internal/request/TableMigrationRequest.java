@@ -8,6 +8,9 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.georu.core.internal.service.RunWindowGuard;
+import jakarta.validation.constraints.AssertTrue;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import org.springframework.util.StringUtils;
@@ -281,10 +284,26 @@ public class TableMigrationRequest {
      * - 야간 유지보수 시간(02:00-04:00) 중에는 배치 실행 금지
      * - 주말에만 대용량 배치 실행 허용
      */
-    @Schema(description = "시간 윈도우 제어 활성화 여부 - true시 설정된 시간대에 따라 실행 제어",
+    @Schema(description = "시간 윈도우(실행 시간대 제한) - true 면 허용 시간대(windowStartTime~windowEndTime) 밖에서는 멈춰 기다리고(STOPPED), "
+            + "허용 시간대가 오면 멈춘 곳부터 이어서 돈다 (날짜 분할은 그룹이 기다렸다 이어 가고, 테이블 하나는 georu.scheduler.enabled=true 인 재시작 스케줄러가 이어 줌). "
+            + "서버 금지 시간대(georu.run-window)도 함께 지킨다. 데이터 기간(startDate/endDate)과는 무관",
             example = "false",
             defaultValue = "false")
     private Boolean enableTimeWindow = false;
+
+    @Schema(description = "시간 윈도우 허용 시작 HH:mm (enableTimeWindow=true 일 때). windowEndTime 과 같이 쓴다", example = "21:00")
+    private String windowStartTime;
+
+    @Schema(description = "시간 윈도우 허용 끝 HH:mm (이 시각 전까지). 시작보다 이르면 자정을 넘는 구간 (21:00~07:00)", example = "07:00")
+    private String windowEndTime;
+
+    /** 시간 윈도우를 켰으면 허용 시간대는 둘 다 비우거나 둘 다 HH:mm (API · 시나리오 저장이 같은 검증을 탄다) */
+    @JsonIgnore
+    @Schema(hidden = true)
+    @AssertTrue(message = "시간 윈도우 허용 시간대는 시작 · 끝을 HH:mm 으로 같이 넣거나(서로 달라야 함) 둘 다 비웁니다 (예: 21:00 ~ 07:00)")
+    public boolean isTimeWindowValid() {
+        return !Boolean.TRUE.equals(enableTimeWindow) || RunWindowGuard.validWindow(windowStartTime, windowEndTime);
+    }
 
     // ========================================
     // 실행 전 확인 (상품화 P0) - 제품은 TRUNCATE/DELETE 를 하지 않는다

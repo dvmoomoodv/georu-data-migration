@@ -107,6 +107,8 @@ class ReaderTotalPersistedTest {
 
         List<Boolean> committed = run(items -> { }, samePut);
 
-        assertThat(committed).hasSize(3).containsOnly(false);   // Step 끝에서야 저장된다
+        // 0.0.2 부터 Reader 가 청크마다 읽은 위치(georu.reader.readCount, 재시작용)를 바뀐 값으로 남겨 컨텍스트가 늘 dirty 다.
+        // 그래서 같은 값을 다시 넣는 stream 이 있어도 청크마다 저장된다 (예전엔 Step 끝에서야 저장됐다)
+        assertThat(committed).hasSize(3).containsOnly(true);
     }
 }

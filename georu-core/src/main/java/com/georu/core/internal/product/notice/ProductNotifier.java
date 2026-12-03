@@ -94,6 +94,7 @@ public class ProductNotifier {
         boolean countCheckSkipped;
         long durationMs;
         String errorMessage;       // 실패 시 원문 오류
+        String divideInfo;         // 날짜 분할 구간 Job 이면 "날짜 분할 3/13구간 · 기간 · 단위 · 그룹" (아니면 null)
     }
 
     // ------------------------------------------------------------------ 기존 데이터
@@ -166,6 +167,9 @@ public class ProductNotifier {
         String head = failed ? "❌ [실패] " : (r.isWarning() ? "⚠️ [완료(경고)] " : "✅ [완료] ");
         StringBuilder m = new StringBuilder(head).append(r.getTableName()).append("\n\n");
         m.append("플러그인: ").append(nvl(r.getPluginName())).append('\n');
+        if (r.getDivideInfo() != null) {
+            m.append("분할: ").append(r.getDivideInfo()).append('\n');
+        }
         m.append("상태: ").append(nvl(r.getStatus()));
         if (r.getTestMode() != null && !"NORMAL".equalsIgnoreCase(r.getTestMode())) {
             m.append(" (").append(r.getTestMode()).append(')');
@@ -247,6 +251,7 @@ public class ProductNotifier {
         int stepCount;
         int unitCount;
         String executedBy;
+        List<String> divideLines;  // 날짜 분할 단계 "3단계 tb_x: 2025-10-01 ~ 2026-10-31 · 1개월 단위 · 13구간" (없으면 빈 목록)
     }
 
     /** 시나리오 단계 1개 결과 (날짜 분할 단계도 1건) */
@@ -270,6 +275,8 @@ public class ProductNotifier {
         long durationMs;
         String detail;             // 차단 사유 등
         String next;               // "다음: 6단계 게시판 (tb_board)" / "마지막 단계" / "여기서 멈춤 - ..."
+        String divide;             // 날짜 분할 단계면 "2025-10-01 ~ 2026-10-31 · 1개월 단위 · 13구간" (아니면 null)
+        List<String> problemRanges; // 날짜 분할 단계의 실패 · 미실행 구간 (없으면 빈 목록)
     }
 
     public void scenarioStart(ScenarioStart s) {
@@ -293,6 +300,10 @@ public class ProductNotifier {
         StringBuilder m = new StringBuilder("🎬 [시나리오 시작] ").append(nvl(s.getScenarioName())).append("\n\n");
         m.append("모드: ").append(nvl(s.getTestMode())).append('\n');
         m.append("단계 ").append(s.getStepCount()).append(" / 단위 ").append(s.getUnitCount()).append('\n');
+        if (s.getDivideLines() != null && !s.getDivideLines().isEmpty()) {
+            m.append("날짜 분할 단계\n");
+            s.getDivideLines().forEach(l -> m.append("• ").append(l).append('\n'));
+        }
         m.append("실행자: ").append(nvl(s.getExecutedBy())).append('\n');
         m.append("그룹: ").append(nvl(s.getGroupId())).append('\n');
         m.append("\n상세: ").append(link("/ui/scenario"));
@@ -315,6 +326,9 @@ public class ProductNotifier {
         }
         m.append("\n\n");
         m.append(nvl(s.getPluginName())).append('.').append(nvl(s.getTableName())).append('\n');
+        if (s.getDivide() != null) {
+            m.append("날짜 분할: ").append(s.getDivide()).append('\n');
+        }
         m.append("결과: ").append(nvl(s.getStatusLabel()));
         if (!"BLOCKED".equals(s.getStatus())) {
             m.append(" · 단위 ").append(s.getUnitSuccess()).append('/').append(s.getUnitTotal());
@@ -326,6 +340,10 @@ public class ProductNotifier {
         m.append(" · 소요 ").append(duration(s.getDurationMs())).append('\n');
         if (s.getDetail() != null && !s.getDetail().isBlank()) {
             m.append("사유: ").append(s.getDetail()).append('\n');
+        }
+        if (s.getProblemRanges() != null && !s.getProblemRanges().isEmpty()) {
+            m.append("실패·미실행 구간\n");
+            appendRows(m, s.getProblemRanges());
         }
         if (s.getNext() != null) {
             m.append(s.getNext()).append('\n');

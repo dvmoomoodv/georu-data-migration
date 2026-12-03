@@ -41,7 +41,8 @@
                 <div class="field full"><label class="req">테넌트 (tenantLevel1~5)</label>
                     <div class="tenant5"><input id="cT1" placeholder="그룹" title="tenantLevel1 (그룹)"><input id="cT2" placeholder="계열사" title="tenantLevel2 (계열사)"><input id="cT3" placeholder="사업부" title="tenantLevel3 (사업부)"><input id="cT4" placeholder="부서" title="tenantLevel4 (부서)"><input id="cT5" placeholder="팀" title="tenantLevel5 (팀)"></div><div class="hint">그룹 · 계열사 · 사업부 · 부서 · 팀 - 소스에 단위 컬럼이 없으면 회사명으로 모두 채웁니다</div></div>
                 <div class="field"><label>청크 크기 <span class="muted">(1~10000)</span></label><input class="w-sm" id="cChunk" type="number" min="1" max="10000" value="500"></div>
-                <div class="field"><label>&nbsp;</label><label class="check"><input type="checkbox" id="cTimeWindow"> 시간 윈도우 적용 <span class="muted">(georu.run-window)</span></label></div>
+                <div class="field"><label>&nbsp;</label><label class="check" title="허용 시간대 밖이면 멈춰 기다렸다가 허용 시간대에 멈춘 곳부터 이어서 돈다 (시나리오는 단계가 기다렸다 이어 감). 서버 금지 시간대(georu.run-window)도 함께 지킨다. 데이터 기간과는 무관"><input type="checkbox" id="cTimeWindow"> 시간 윈도우 <span class="muted">(실행 시간대 제한)</span></label></div>
+                <div class="field"><label>허용 시간대 <span class="muted">(비우면 서버 금지 시간대만)</span></label><div class="inline"><input class="w-sm" id="cWinStart" type="time" title="허용 시작"> ~ <input class="w-sm" id="cWinEnd" type="time" title="허용 끝 (이 시각 전까지). 시작보다 이르면 자정을 넘김"></div></div>
                 <div class="field full"><details id="cAttrDetails"><summary>추가 속성 (attribute1~25) <span class="muted small" id="cAttrFilled"></span></summary>
                     <div class="mt-4 small muted">테이블별 특화 설정으로 플러그인이 해석합니다. 값이 있는 칸만 정의에 들어갑니다.</div>
                     <div class="mt-6 f compact" id="cAttrBox"></div>
@@ -165,7 +166,7 @@ form.f.compact input,form.f.compact select{padding:5px 8px}
     $('#fUnit').value = (def.onUnitFailure || 'STOP').toUpperCase(); $('#fStep').value = (def.onStepStop || 'STOP_ALL').toUpperCase();
     const c = def.common || {};
     ['1', '2', '3', '4', '5'].forEach(n => $('#cT' + n).value = c['tenantLevel' + n] || '');
-    $('#cChunk').value = c.chunkSize || ''; $('#cTimeWindow').checked = !!c.enableTimeWindow;
+    $('#cChunk').value = c.chunkSize || ''; $('#cTimeWindow').checked = !!c.enableTimeWindow; $('#cWinStart').value = c.windowStartTime || ''; $('#cWinEnd').value = c.windowEndTime || '';
     let last = 0; for (let i = 1; i <= ATTR_MAX; i++) if (c['attribute' + i] != null && c['attribute' + i] !== '') last = i;
     showCAttrs(last); for (let i = 1; i <= cAttrShown; i++) $('#cAttr' + i).value = c['attribute' + i] ?? '';
     if (last) $('#cAttrDetails').open = true;
@@ -180,6 +181,8 @@ form.f.compact input,form.f.compact select{padding:5px 8px}
     ['1', '2', '3', '4', '5'].forEach(n => { const v = $('#cT' + n).value.trim(); if (v) c['tenantLevel' + n] = v; else delete c['tenantLevel' + n]; });
     if ($('#cChunk').value) c.chunkSize = Number($('#cChunk').value); else delete c.chunkSize;
     if ($('#cTimeWindow').checked) c.enableTimeWindow = true; else delete c.enableTimeWindow;
+    const ws = $('#cWinStart').value, we = $('#cWinEnd').value;   // 허용 시간대는 시작 · 끝을 같이 (하나만 있으면 버림)
+    if (c.enableTimeWindow && ws && we) { c.windowStartTime = ws; c.windowEndTime = we; } else { delete c.windowStartTime; delete c.windowEndTime; }
     let filled = 0;
     for (let i = 1; i <= ATTR_MAX; i++) { const el = $('#cAttr' + i); const v = el ? el.value.trim() : ''; if (v) { c['attribute' + i] = v; filled++; } else delete c['attribute' + i]; }
     $('#cAttrFilled').textContent = filled ? `· ${filled}개` : '';
@@ -298,7 +301,8 @@ form.f.compact input,form.f.compact select{padding:5px 8px}
         <select id="pStep"><option value="">기본 (${def.onStepStop === 'NEXT_STEP' ? '다음 단계' : '전체 멈춤'})</option><option value="STOP_ALL" ${s.onStepStop === 'STOP_ALL' ? 'selected' : ''}>단계 멈춤 시 전체 멈춤</option><option value="NEXT_STEP" ${s.onStepStop === 'NEXT_STEP' ? 'selected' : ''}>단계 멈춤 시 다음 단계</option></select></div>
       <h3>이 단계만 다르게 <span class="muted">(비우면 공통 값)</span></h3>
       <div class="inline"><label class="small">청크</label><input class="w-xs" id="pChunk" type="number" min="1" max="10000" value="${o.chunkSize ?? ''}" placeholder="${esc(inh('chunkSize', 500))}">
-        <label class="check"><input type="checkbox" id="pTW" ${o.enableTimeWindow != null ? (o.enableTimeWindow ? 'checked' : '') : (c.enableTimeWindow ? 'checked' : '')}> 시간 윈도우</label></div>
+        <label class="check"><input type="checkbox" id="pTW" ${(o.enableTimeWindow ?? c.enableTimeWindow) ? 'checked' : ''}> 시간 윈도우</label>
+        <input class="w-xs" id="pWinStart" type="time" value="${esc(o.windowStartTime || '')}" title="허용 시작 (비우면 공통 값)"><span class="small">~</span><input class="w-xs" id="pWinEnd" type="time" value="${esc(o.windowEndTime || '')}" title="허용 끝 (비우면 공통 값)"></div>
       <details class="mt-4"><summary class="small">테넌트 덮어쓰기</summary><div class="mt-4 inline">${['1', '2', '3', '4', '5'].map(n => `<input class="w-xs" id="pT${n}" value="${esc(o['tenantLevel' + n] || '')}" placeholder="${esc(inh('tenantLevel' + n, ''))}">`).join('')}</div></details>
       <h3>채번 <span class="muted">(비우면 테이블 설정${seqDefault ? ': ' + esc(seqDefault) : ' 없음'})</span></h3>
       <div class="inline"><input class="w-sm" id="pSeqCols" value="${esc((o.sequenceColumns || []).join(','))}" placeholder="컬럼,컬럼"><input class="w-xs" id="pSeqPolicy" value="${esc(o.sequencePolicy || '')}" placeholder="정책(v1)"><select id="pSeqSync"><option value="">동기화 기본</option><option value="true" ${o.sequenceSync === true ? 'selected' : ''}>MAX 동기화 함</option><option value="false" ${o.sequenceSync === false ? 'selected' : ''}>안 함</option></select></div>
@@ -322,6 +326,7 @@ form.f.compact input,form.f.compact select{padding:5px 8px}
       const n = {};
       if ($('#pChunk').value) n.chunkSize = Number($('#pChunk').value);
       if ($('#pTW').checked !== !!c.enableTimeWindow) n.enableTimeWindow = $('#pTW').checked;
+      if ($('#pWinStart').value && $('#pWinEnd').value) { n.windowStartTime = $('#pWinStart').value; n.windowEndTime = $('#pWinEnd').value; }
       ['1', '2', '3', '4', '5'].forEach(k => { const v = $('#pT' + k).value.trim(); if (v) n['tenantLevel' + k] = v; });
       if (!s.divide) { if ($('#pStart').value.trim()) n.startDate = $('#pStart').value.trim(); if ($('#pEnd').value.trim()) n.endDate = $('#pEnd').value.trim(); }
       const cols = $('#pSeqCols').value.split(',').map(x => x.trim()).filter(Boolean); if (cols.length) n.sequenceColumns = cols;

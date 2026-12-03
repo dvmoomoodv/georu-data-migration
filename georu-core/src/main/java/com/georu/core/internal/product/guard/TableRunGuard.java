@@ -29,11 +29,10 @@ public class TableRunGuard {
     public GuardResult check(TableMigrationRequest request, String migrationId) {
         preRunGuardService.register(migrationId, request.getPluginName(), request.getTableName(), request.getBatchId(),
                 request.getTestMode(), request);
-        boolean withDates = Boolean.TRUE.equals(request.getEnableTimeWindow()) || Boolean.TRUE.equals(request.getEnableDateDivision());
         PrecheckRequest template = PrecheckRequest.builder()
                 .tenantLevel1(request.getTenantLevel1()).tenantLevel2(request.getTenantLevel2()).tenantLevel3(request.getTenantLevel3())
                 .tenantLevel4(request.getTenantLevel4()).tenantLevel5(request.getTenantLevel5())
-                .startDate(withDates ? request.getStartDate() : null).endDate(withDates ? request.getEndDate() : null)
+                .startDate(request.getStartDate()).endDate(request.getEndDate())   // 실제 Job 과 같은 기간으로 점검 (데이터 기간 · 분할 기간)
                 .attribute1(request.getAttribute1()).attribute2(request.getAttribute2()).attribute3(request.getAttribute3())
                 .attribute4(request.getAttribute4()).attribute5(request.getAttribute5()).build();
         GuardResult guard = preRunGuardService.check(GuardContext.builder()
