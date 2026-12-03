@@ -15,6 +15,7 @@ import com.georu.core.internal.service.MigrationJobService;
 import com.georu.core.internal.service.TableMigrationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import com.georu.core.internal.service.RunWindowGuard;
 import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.JobExecution;
 import org.springframework.batch.core.JobParameters;
@@ -61,6 +62,10 @@ public class DateDivideService {
     /** 단위 Job 의 요청 JSON 기록 (migration_job_ext, batch_id = 그룹 ID). 이력의 JSON 보기용 */
     @Autowired(required = false)
     private ObjectProvider<PreRunGuardService> preRunGuardProvider;
+
+    /** 시간 윈도우로 멈춘 구간을 허용 시간대에 이어서 돌릴 때 쓴다 (없으면 이어 가지 않음) */
+    @Autowired(required = false)
+    private RunWindowGuard runWindowGuard;
 
     private static final long POLL_INTERVAL_MS = 1000; // 1초
 
@@ -118,7 +123,7 @@ public class DateDivideService {
         // 📢 시작 알림
         telegramNotificationService.notifyDateDivideStart(
             groupId, request.getTableName(), request.getPluginName(), ranges.size(), config.getLabel(),
-            request.getStartDate(), request.getEndDate());
+            request.getStartDate(), request.getEndDate(), DivideText.rangeLines(ranges));
 
         StepRun run;
         try {
@@ -143,7 +148,8 @@ public class DateDivideService {
             groupId, request.getTableName(), request.getPluginName(), ranges.size(),
             result.getSuccessCount(), result.getFailCount(), result.getNotRunCount(), status.label(),
             result.getTotalProcessedCount(), result.getTotalSkippedCount(),
-            Duration.between(overallStartTime, overallEndTime).toMillis(), config.getLabel());
+            Duration.between(overallStartTime, overallEndTime).toMillis(), config.getLabel(),
+            request.getStartDate(), request.getEndDate(), DivideText.problemLines(run.results()));
 
         return result;
     }
@@ -221,12 +227,8 @@ public class DateDivideService {
             log.info("📅 단위 시작: [{}-{}/{}] {} {} (migrationId={}, groupId={})", stepSeq, seq, total,
                 unitRequest.getTableName(), describe(range), migrationId, groupId);
 
-            JobExecution execution = tableMigrationService.executeTableMigration(
-                unitRequest.getPluginName(), unitRequest.getTableName(), params);
-            if (execution != null && execution.getId() != null) {
-                migrationJobService.updateJobExecutionId(migrationId, execution.getId());
-            }
-            execution = awaitFinal(execution);
+            JobExecution execution = launchAndAwait(unitRequest, params, migrationId);
+            execution = resumeAfterTimeWindow(execution, unitRequest, params, migrationId, groupId);
 
             LocalDateTime endTime = LocalDateTime.now();
             BatchStatus status = execution == null ? BatchStatus.UNKNOWN : execution.getStatus();
@@ -290,6 +292,40 @@ public class DateDivideService {
         }
     }
 
+    /** 시간 윈도우로 멈춘 구간을 다시 볼 때까지 기다리는 간격 · 최대 대기 (잘못 넣은 허용 시간대로 게이트를 끝없이 잡지 않게) */
+    static final long WINDOW_WAIT_MS = 60_000L;
+    static final java.time.Duration MAX_WINDOW_WAIT = java.time.Duration.ofHours(48);
+
+    /** 구간 Job 하나를 내고 Job ID 를 이력에 남긴 뒤 끝날 때까지 기다린다 (처음 실행 · 시간 윈도우 재개 공용) */
+    private JobExecution launchAndAwait(TableMigrationRequest req, JobParameters params, String migrationId) throws Exception {
+        JobExecution execution = tableMigrationService.executeTableMigration(req.getPluginName(), req.getTableName(), params);
+        if (execution != null && execution.getId() != null) {
+            migrationJobService.updateJobExecutionId(migrationId, execution.getId());
+        }
+        return awaitFinal(execution);
+    }
+
+    /**
+     * 구간 Job 이 시간 윈도우로 멈췄으면(시작 전 대기 · 도중 중지) 허용 시간대가 올 때까지 기다렸다가 같은 파라미터로 이어서 돌린다.
+     * Spring Batch 는 같은 파라미터면 멈춘 인스턴스를 멈춘 곳부터 이어 간다. 그동안 그룹은 이 구간에 머물고(게이트도 그대로), 중지 요청이면 그만둔다.
+     * 재시작 스케줄러는 구간 Job(divideGroupId)을 건드리지 않는다
+     */
+    private JobExecution resumeAfterTimeWindow(JobExecution execution, TableMigrationRequest req, JobParameters params,
+                                               String migrationId, String groupId) throws Exception {
+        JobExecution current = execution;
+        LocalDateTime giveUpAt = LocalDateTime.now().plus(MAX_WINDOW_WAIT);
+        while (runWindowGuard != null && RunWindowGuard.isTimeWindowStop(current)
+                && !execGroupService.isStopRequested(groupId) && LocalDateTime.now().isBefore(giveUpAt)) {
+            if (!runWindowGuard.isAllowedNow(params)) {
+                Thread.sleep(WINDOW_WAIT_MS);
+                continue;
+            }
+            log.info("▶️ 시간 윈도우 허용 - 멈췄던 구간을 이어서 실행: {} (migrationId={}, groupId={})", req.getTableName(), migrationId, groupId);
+            current = launchAndAwait(req, params, migrationId);
+        }
+        return current;   // 여전히 멈춤이면(중지 요청 · 최대 대기 초과) 구간 실패로 처리된다
+    }
+
     /** Job 이 끝날 때까지 메타를 다시 읽으며 기다린다 */
     private JobExecution awaitFinal(JobExecution execution) throws InterruptedException {
         JobExecution current = execution;
@@ -333,7 +369,7 @@ public class DateDivideService {
     }
 
     private static String describe(DateRange range) {
-        return range == null ? "(분할 없음)" : range.getStartYmd() + " ~ " + range.getEndYmd();
+        return DivideText.range(range);
     }
 
     private static String exitDescription(JobExecution execution) {

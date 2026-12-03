@@ -12,7 +12,6 @@
                 <input class="w-lg ico-search" id="search" placeholder="검색어 (메시지·로거·스레드, migrationId 등)">
                 <select id="size"><option>50</option><option>100</option><option>200</option></select>
                 <button class="btn primary" id="go">조회</button>
-                <label class="check switch"><input type="checkbox" id="auto" data-refresh-ignore> 5초 자동 갱신</label>
             </div>
             <div id="logs"><div class="empty">조회 조건을 선택하고 조회를 누르세요</div></div>
             <div class="pager"><button class="btn sm" id="prev">이전</button><span id="pageInfo" class="small muted"></span><button class="btn sm" id="next">다음</button></div>
@@ -29,13 +28,19 @@
 <script>
 (function () {
   const { get, fmtDate, esc, badge, toast, $ } = UI;
-  let page = 0, timer = null, file = 'application.log', rows = [], selKey = null;   // selKey: 로그 줄 패널에 띄운 줄 (자동 갱신 뒤에도 고른 표시 유지)
+  let page = 0, file = 'application.log', rows = [], selKey = null;   // selKey: 로그 줄 패널에 띄운 줄 (자동 갱신 뒤에도 고른 표시 유지)
   const keyOf = (l) => [l.timestamp, l.thread, l.logger, l.message].join('|');
-  async function load() {
-    const q = new URLSearchParams({ page, size: $('#size').value });
-    if ($('#level').value) q.set('level', $('#level').value);
-    if ($('#search').value.trim()) q.set('search', $('#search').value.trim());
-    q.set('file', file);
+  let lastQuery = null;
+  /** auto: GNB 자동 갱신 - 마지막으로 조회한 조건을 다시 쓴다 (입력 중인 검색어가 조회 전에 반영되지 않게) */
+  async function load(auto) {
+    let q = auto === true && lastQuery;
+    if (!q) {
+      q = new URLSearchParams({ page, size: $('#size').value });
+      if ($('#level').value) q.set('level', $('#level').value);
+      if ($('#search').value.trim()) q.set('search', $('#search').value.trim());
+      q.set('file', file);
+      lastQuery = q;
+    }
     try {
       const d = await get('/api/status/logs?' + q);
       const list = rows = d.content || [];
@@ -98,7 +103,7 @@
   $('#search').addEventListener('keydown', e => { if (e.key === 'Enter') { page = 0; load(); } });
   $('#prev').onclick = () => { if (page > 0) { page--; load(); } };
   $('#next').onclick = () => { page++; load(); };
-  $('#auto').onchange = (e) => { if (e.target.checked) { load(); timer = setInterval(load, 5000); } else { clearInterval(timer); timer = null; } };
+  UI.every(() => load(true), { now: false });   // GNB 자동 갱신 주기마다 마지막 조회 조건으로 다시 읽는다 (첫 읽기는 아래)
   UI.panel.on('files', loadFiles);   // 열 때마다 크기 · 수정 시각을 새로
   loadFiles(); load();
 })();

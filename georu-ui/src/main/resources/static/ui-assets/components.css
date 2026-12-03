@@ -19,6 +19,9 @@
 .topbar .sysbar{flex:1 1 auto;justify-content:flex-start;padding-left:6px}
 .tb-ico{position:relative;width:40px;height:40px;flex:none;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:8px;background:transparent;color:var(--gr-heading);cursor:pointer;text-decoration:none!important}
 .tb-ico:hover{background:#F6F8FA;color:var(--gr-primary)}
+/* 화면 자동 갱신 주기 (⟳ 옆, 모든 화면 공통) - 끔이면 흐리게 */
+.tb-refresh-sel{flex:none;height:32px;padding:0 6px;border:1px solid var(--gr-line);border-radius:8px;background:#fff;color:var(--gr-heading);font-size:12.5px;cursor:pointer}
+.tb-refresh-sel.off{color:var(--gr-menu-title);text-decoration:line-through}
 .tb-ico .dot-count{position:absolute;top:3px;right:1px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:var(--gr-danger);color:#fff;font-size:10.5px;font-weight:700;line-height:18px;text-align:center;box-shadow:0 0 0 2px #fff}
 .tb-chip{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:16px;font-size:12.5px;font-weight:600;white-space:nowrap;background:var(--gr-gray-10);color:var(--gr-body)}
 .tb-chip.busy{background:var(--gr-warning-10);color:var(--gr-warning-text)}

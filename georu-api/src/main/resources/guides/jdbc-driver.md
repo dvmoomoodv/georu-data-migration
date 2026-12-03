@@ -15,7 +15,7 @@
 예제 앱 `examples/demo/build.gradle` 이 소스 Oracle · 타겟 MySQL 의 예입니다:
 
 ```groovy
-implementation 'com.georu:georu-spring-boot-starter:0.0.1'
+implementation 'com.georu:georu-spring-boot-starter:0.0.2'
 runtimeOnly 'com.oracle.database.jdbc:ojdbc11'
 runtimeOnly 'com.oracle.database.nls:orai18n'
 runtimeOnly 'com.mysql:mysql-connector-j'

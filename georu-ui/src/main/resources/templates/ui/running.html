@@ -5,7 +5,7 @@
 <header th:replace="~{ui/layout :: nav}"></header>
 <div th:replace="~{ui/layout :: gate}"></div>
 <main>
-    <div class="page-head"><h1>실행 현황</h1><p class="page-desc">3초마다 갱신</p></div>
+    <div class="page-head"><h1>실행 현황</h1><p class="page-desc">자동 갱신 <span data-refresh-label></span> (상단 주기)</p></div>
     <div id="groups"></div>
     <div id="list" class="stack"><div class="empty loading">조회 중…</div></div>
     <div class="card">
@@ -21,9 +21,9 @@
 </main>
 <script>
 (function () {
-  const { get, post, fmtDate, fmtMs, num, badge, esc, progress, poll, confirmModal, toast, $ } = UI;
+  const { get, post, fmtDate, fmtMs, num, badge, esc, progress, confirmModal, toast, $ } = UI;
   const progressCache = {};
-  const reqOpen = new Set();   // 3초마다 다시 그려도 펼친 "요청 JSON" 은 펼친 채로
+  const reqOpen = new Set();   // 자동 갱신으로 다시 그려도 펼친 "요청 JSON" 은 펼친 채로
   async function fetchProgress(migrationId) {
     try { progressCache[migrationId] = await get('/api/migration/chunks/' + encodeURIComponent(migrationId) + '/progress'); }
     catch (e) { /* 청크 기록 전이면 404/오류 가능 */ }
@@ -77,7 +77,7 @@
       <div class="inline" style="justify-content:flex-end;margin:4px 0"><a class="btn sm" href="#" data-reuse="${esc(mid)}" title="테이블 이관 실행 화면에 이 요청을 채웁니다 (실행은 직접)">이 조건으로 다시 실행</a></div>
       <pre>${esc(json)}</pre></details>`;
   }
-  poll(async () => { try { await load(); } catch (e) { $('#list').innerHTML = `<div class="alert err">${esc(e.message)}</div>`; } }, 3000);
+  UI.every(async () => { try { await load(); } catch (e) { $('#list').innerHTML = `<div class="alert err">${esc(e.message)}</div>`; } });
   const SCH_STATE = { ACTIVE: ['RUNNING', '활성'], PAUSED: ['STOPPED', '일시정지'], ENDED: ['NOT_RUN', '종료'] };
   const RUN_LABEL = { STARTED: ['COMPLETED', '실행'], BLOCKED: ['BLOCKED', '실행 전 차단'], FAILED: ['FAILED', '실패'], SKIPPED_BUSY: ['WARNING', '건너뜀(실행 중)'], SKIPPED_PAUSED: ['NOT_RUN', '건너뜀(일시정지)'], RUNNING: ['RUNNING', '실행 중'], INTERRUPTED: ['FAILED', '중단(앱 종료)'], MISSED: ['WARNING', '놓침(꺼져 있음)'] };
   const TRIGGER_LABEL = { CRON: '주기', MANUAL: '즉시 실행', RESTORE: '재기동 대조' };
@@ -100,7 +100,7 @@
   }
   let schList = [];
   async function schAction(path, okMsg) {
-    try { await post(path); toast(okMsg, 'ok'); loadSchedules(); UI.gate && UI.gate(); } catch (e) { toast(e.message, 'err'); }
+    try { await post(path); toast(okMsg, 'ok'); loadSchedules(); UI.gate(true); } catch (e) { toast(e.message, 'err'); }
   }
   function showScheduleJson(s) {
     const bg = document.createElement('div'); bg.className = 'modal-bg open';
@@ -142,10 +142,11 @@
   }
   $('#schPauseAll').onclick = async () => { if (!await confirmModal('전체 일시정지', '활성 스케줄을 모두 일시정지합니다. 그 뒤 테이블·시나리오 이관을 실행할 수 있습니다.', '일시정지')) return; schAction('/api/migrate/schedules/pause-all', '전체 일시정지했습니다'); };
   $('#schResumeAll').onclick = async () => { if (!await confirmModal('전체 재개', '일시정지한 스케줄을 모두 재개합니다. 재개하면 테이블·시나리오 이관이 막힙니다.', '재개')) return; schAction('/api/migrate/schedules/resume-all', '전체 재개했습니다'); };
-  $('#schReload').onclick = loadSchedules; loadSchedules(); setInterval(loadSchedules, 30000);
-  async function loadGate() {
+  $('#schReload').onclick = loadSchedules; UI.every(loadSchedules);
+  async function loadGate(fresh) {
     try {
-      const g = await get('/api/migrate/gate');
+      const g = await UI.gate(fresh === true);   // 주기 갱신은 상단 칩과 같은 요청을 나눠 쓰고, 해제 직후에는 새로 묻는다
+      if (g.error) throw new Error(g.error);
       const r = g.running;
       let html = r ? `<table><tr><th>단위</th><td>[${esc(r.type)}] ${esc(r.description)} <span class="mono small">${esc(r.unitId)}</span></td></tr>
         <tr><th>요청자 / 시작</th><td>${esc(r.requestedBy)} · ${fmtDate(r.acquiredAt)} (${fmtMs(r.elapsedMs)} 경과)</td></tr>
@@ -159,9 +160,9 @@
   }
   $('#gateRelease').onclick = async () => {
     if (!await confirmModal('게이트 강제 해제', '비정상 상황(앱은 살아 있는데 실행 단위가 안 풀림)에서만 사용하세요. 실행 중인 Job 이 남아 있으면 거부됩니다.', '해제', 'RELEASE')) return;
-    try { await post('/api/migrate/gate/release'); toast('게이트 해제됨', 'ok'); loadGate(); } catch (e) { toast(e.message, 'err'); }
+    try { await post('/api/migrate/gate/release'); toast('게이트 해제됨', 'ok'); loadGate(true); } catch (e) { toast(e.message, 'err'); }
   };
-  loadGate(); setInterval(loadGate, 3000);
+  UI.every(loadGate);
   // 실행 중인 그룹 (날짜 분할 DIV- · 시나리오 SCF-): 진행 n/m 과 중지
   async function loadGroups() {
     try {
@@ -175,7 +176,7 @@
       UI.bindGroupStop($('#groups'));
     } catch (e) { $('#groups').innerHTML = ''; }
   }
-  loadGroups(); setInterval(loadGroups, 3000);
+  UI.every(loadGroups);
 })();
 </script>
 </body>

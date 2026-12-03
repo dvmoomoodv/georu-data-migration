@@ -225,6 +225,7 @@ details summary{cursor:pointer;color:var(--primary)}
 .pager{display:flex;gap:6px;align-items:center;margin-top:10px}
 .modal-bg{position:fixed;inset:0;background:var(--c-a-0-0-0-4);display:none;align-items:center;justify-content:center;z-index:20}.modal-bg.open{display:flex}
 .modal{background:var(--card);border-radius:8px;padding:18px 20px;width:min(640px,92vw);max-height:90vh;overflow:auto}
+.modal.wide{width:min(1000px,94vw)}
 #toast{position:fixed;right:16px;bottom:16px;z-index:30;display:flex;flex-direction:column;gap:8px}
 #toast div{background:var(--c-111827);color:var(--card);padding:10px 14px;border-radius:6px;box-shadow:0 4px 12px var(--c-a-0-0-0-2);max-width:420px}
 #toast div.err{background:var(--danger)}#toast div.ok{background:var(--ok)}
@@ -241,7 +242,6 @@ tr.state-EXCLUDED td{color:var(--muted)}
 html.sb-collapsed .noti-count{position:absolute;top:2px;right:4px;margin:0;min-width:8px;width:8px;height:8px;padding:0;font-size:0}
 .md h2,.md h3,.md h4{margin:16px 0 8px}.md p{margin:6px 0}.md ul{margin:6px 0 6px 18px}.md code{background:var(--c-f3f4f6);padding:0 4px;border-radius:4px}
 .kv-warn{white-space:pre-wrap;color:var(--c-92400e)}
-.page-refresh{margin-left:auto;display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;font-weight:normal}
 .api-line{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;font-family:var(--mono);font-size:12px}
 .api-line .method{background:var(--c-1e3a8a);color:var(--card);padding:1px 7px;border-radius:4px;font-weight:700}
 .api-line .url{color:var(--text);word-break:break-all}
@@ -484,7 +484,6 @@ html body.login,html.sb-collapsed body.login{padding:0;display:flex;align-items:
 .page-desc{margin:0;grid-column:1;font-size:12.5px;color:var(--muted);line-height:1.5}
 .page-desc:empty{display:none}
 .page-acts{grid-column:2;grid-row:1/span 2;display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
-.page-acts .page-refresh{margin-left:0}
 @media (max-width:640px){.page-head{grid-template-columns:1fr}.page-acts{grid-column:1;grid-row:auto;justify-content:flex-start;margin-top:6px}}
 .grid.kpi{gap:8px}
 .grid.kpi>.card{position:relative;overflow:hidden;padding:12px 14px 10px}

@@ -5,14 +5,15 @@
 <header th:replace="~{ui/layout :: nav}"></header>
 <div th:replace="~{ui/layout :: gate}"></div>
 <main>
-    <div class="page-head"><h1>이력</h1><p class="page-desc">끝난 실행의 건수 · 사유 · 보고서</p></div>
+    <div class="page-head"><h1>이력</h1><p class="page-desc">끝난 실행의 건수 · 사유 · 보고서 · 자동 갱신 <span data-refresh-label></span></p></div>
     <div class="card">
         <div class="card-head"><h2>실행 목록</h2>
-            <div class="inline small"><label class="check switch"><input type="checkbox" id="auto" data-refresh-ignore> 10초 자동 갱신</label> <details class="small"><summary>표시 열</summary><div class="mt-4 inline" id="colPick">
+            <div class="inline small"><details class="small"><summary>표시 열</summary><div class="mt-4 inline" id="colPick">
                 <label class="check"><input type="checkbox" data-col="tenant" checked> 테넌트</label><label class="check"><input type="checkbox" data-col="end" checked> 종료</label><label class="check"><input type="checkbox" data-col="skip" checked> skip</label><label class="check"><input type="checkbox" data-col="by" checked> 실행자</label><label class="check"><input type="checkbox" data-col="req" checked> 요청</label></div></details></div></div>
         <div class="toolbar">
-            <input class="w-sm" type="date" id="fFrom"> ~ <input class="w-sm" type="date" id="fTo">
-            <select id="fPlugin"><option value="">전체 플러그인</option><option th:each="p : ${plugins}" th:value="${p}" th:text="${p}"></option></select>
+            <select id="fDays" title="조회 기간 - 종료일까지 최대 7일 (시작일은 자동)"><option value="7">7일</option><option value="3">3일</option><option value="1">1일</option></select>
+            <input class="w-sm" type="date" id="fFrom" disabled title="시작일은 종료일과 조회 기간으로 정해집니다 (직접 바꿀 수 없음)"> ~ <input class="w-sm" type="date" id="fTo" title="종료일 (이날 끝까지)">
+            <select id="fPlugin" title="플러그인 (전체 보기 없음 - 처음엔 목록의 첫 플러그인)"><option th:each="p : ${plugins}" th:value="${p}" th:text="${p}"></option></select>
             <input class="w-sm ico-search" id="fTable" placeholder="테이블명">
             <input class="w-md" id="fTenant" list="tenantList" placeholder="테넌트 (예: GRP.C01)" autocomplete="off" title="테넌트 계층을 점(.)으로 구분해 앞에서부터 입력. 앞 계층만 주면 그 아래 전체, 비우거나 * 인 계층은 전체 (예: GRP.C01 → 그룹 GRP·계열사 C01 아래 전체, GRP.*.*.D01 → 부서 D01)"><datalist id="tenantList"></datalist>
             <select id="fStatus"><option value="">전체 상태</option><option>COMPLETED</option><option value="WARNING">완료(경고)</option><option>BLOCKED</option><option>FAILED</option><option>PROCESSING</option><option>PENDING</option><option>STOPPED</option><option>CANCELLED</option></select>
@@ -50,7 +51,7 @@
 (function () {
   const { get, post, del, fmtDate, fmtMs, num, badge, esc, confirmModal, toast, $ } = UI;
   // 서버 페이징 (todo-task 39 단계 2-2): rows = 지금 쪽, total = 조건에 맞는 전체 건수. 모드 · 실행자 · 구분 · 경고도 서버가 거른다
-  let rows = [], total = 0, page = 0, timer = null, loadSeq = 0;
+  let rows = [], total = 0, page = 0, loadSeq = 0;
   const pageSize = () => Number($('#pageSize').value);
   function query() {
     const q = new URLSearchParams();
@@ -86,10 +87,13 @@
     markRow(); if (UI.panel.isOpen('detail')) setNav();
     document.querySelectorAll('button[data-req]').forEach(b => b.onclick = async (e) => { e.stopPropagation(); showRequest(b.dataset.req); });
   }
-  async function load() {
+  let lastQuery = '';
+  /** auto: GNB 자동 갱신 - 마지막으로 조회한 조건을 다시 쓴다 (입력 중인 테이블명 · 테넌트가 조회 전에 반영되지 않게) */
+  async function load(auto) {
     const seq = ++loadSeq;   // 늦게 온 이전 응답이 새 결과를 덮지 않게
+    const pq = auto === true && lastQuery ? lastQuery : (lastQuery = String(pageQuery()));
     try {
-      const d = await get('/api/report/jobs/page?' + pageQuery()) || {};
+      const d = await get('/api/report/jobs/page?' + pq) || {};
       if (seq !== loadSeq) return;
       rows = d.items || []; total = Number(d.total) || 0; page = Number(d.page) || 0;   // 넘친 쪽은 서버가 마지막 쪽으로
       render(); tenantOptions(rows);
@@ -117,7 +121,7 @@
     const scenario = group && group.groupType === 'SCENARIO';
     if (scenario && group.definitionJson) {
       let stepLabel = '';
-      try { const d = JSON.parse(group.definitionJson).definition; const st = d && d.steps && d.steps[(group.stepSeq || 0) - 1]; if (st) stepLabel = (st.label ? st.label + ' · ' : '') + st.plugin + '.' + st.table; } catch (e) { /* ignore */ }
+      try { const d = JSON.parse(group.definitionJson).definition; const si = (group.stepSeq || 0) - 1, st = d && d.steps && d.steps[si];   /* 대괄호 바로 뒤 여는 괄호는 Thymeleaf 인라인 식으로 읽혀 화면이 깨진다 (TemplateInlineGuardTest) */ if (st) stepLabel = (st.label ? st.label + ' · ' : '') + st.plugin + '.' + st.table; } catch (e) { /* ignore */ }
       const pos = group.stepSeq ? `${group.stepSeq}단계${stepLabel ? ' (' + stepLabel + ')' : ''}${group.unitCount > 1 ? ' · 구간 ' + group.unitSeq + '/' + group.unitCount + ' ' + (group.rangeStart || '') + '~' + (group.rangeEnd || '') : ''}` : '';
       html += `<details open class="mt-8"><summary>시나리오 전체 JSON <span class="small muted">${esc(group.name || '')} · <span class="mono">${esc(group.groupId)}</span>${pos ? ' · 이 Job 은 ' + esc(pos) : ''}</span></summary>
         <div class="inline" style="justify-content:space-between;margin:4px 0"><span class="api-line" style="margin:0"><span class="method">POST</span><span class="url">${esc(location.origin)}/api/scenarios/${esc(group.refId || '')}/run</span></span>
@@ -309,20 +313,36 @@
   $('#fBy').addEventListener('input', () => { clearTimeout(byTimer); byTimer = setTimeout(() => { page = 0; load(); }, 400); });
   $('#pageSize').onchange = () => { page = 0; load(); };
   $('#prev').onclick = () => { if (page > 0) { page--; load(); } }; $('#next').onclick = () => { page++; load(); };
-  $('#auto').onchange = (e) => { if (e.target.checked) { timer = setInterval(load, 10000); } else { clearInterval(timer); timer = null; } };
-  (() => { const d = new Date(), to = d.toISOString().slice(0, 10); d.setDate(d.getDate() - 30); $('#fFrom').value = d.toISOString().slice(0, 10); $('#fTo').value = to; })();
+  UI.every(() => load(true), { now: false });   // GNB 자동 갱신 주기마다 마지막 조회 조건 · 쪽을 다시 읽는다 (첫 읽기는 아래에서 조건을 맞춘 뒤)
+  // 조회 기간: 종료일 기준 최대 7일 (7 · 3 · 1일). 시작일 = 종료일 - (기간 - 1) 로 자동, 직접 바꿀 수 없다. 날짜는 이 PC 기준(UTC 아님)
+  const localYmd = UI.localYmd;
+  function syncFrom() {
+    if (!$('#fTo').value) $('#fTo').value = localYmd(new Date());
+    const d = new Date($('#fTo').value + 'T00:00:00'); d.setDate(d.getDate() - (Number($('#fDays').value) - 1));
+    $('#fFrom').value = localYmd(d);
+  }
+  $('#fTo').value = localYmd(new Date()); syncFrom();
+  ['fDays', 'fTo'].forEach(id => $('#' + id).addEventListener('change', () => { syncFrom(); page = 0; load(); }));
   const qp = new URLSearchParams(location.search);
-  if (qp.get('migrationId')) { $('#fFrom').value = ''; }
   if (qp.get('tenant')) $('#fTenant').value = qp.get('tenant');
-  load().then(async () => {
+  // 플러그인은 '전체' 가 없어 처음엔 첫 플러그인. 다른 화면에서 실행 하나를 열고 들어오면 그 실행의 플러그인을 고른다
+  const pickPlugin = (p) => { if (p && p !== $('#fPlugin').value && [...$('#fPlugin').options].some(o => o.value === p)) { $('#fPlugin').value = p; return true; } return false; };
+  (async () => {
     const mid = qp.get('migrationId'), eid = qp.get('jobExecutionId');
-    if (mid) return showDetail(mid);
-    if (!eid) return;
-    // 지금 쪽에 없으면 서버에서 실행ID 로 찾는다 (서버 페이징이라 목록에 다 있지 않다)
-    const j = rows.find(r => String(r.jobExecutionId) === eid)
-      || ((await get('/api/report/jobs/page?size=1&jobExecutionId=' + encodeURIComponent(eid)).catch(() => null)) || {}).items?.[0];
-    if (j) showDetail(j.migrationId); else UI.toast('실행ID ' + eid + ' 를 찾지 못했습니다');
-  });
+    const askedPlugin = qp.get('pluginName'), picked = !!askedPlugin && [...$('#fPlugin').options].some(o => o.value === askedPlugin);
+    if (picked) $('#fPlugin').value = askedPlugin;   // 주소에 플러그인을 주면 그것을 지킨다
+    // 실행 하나를 열고 들어오면(migrationId · jobExecutionId) 그 실행이 목록에도 보이도록 플러그인과 종료일(실행일)을 먼저 맞춘다
+    const job = mid ? ((await get('/api/report/jobs/' + encodeURIComponent(mid) + '?format=json').catch(() => null)) || {}).job
+      : eid ? ((await get('/api/report/jobs/page?size=1&jobExecutionId=' + encodeURIComponent(eid)).catch(() => null)) || {}).items?.[0] : null;
+    if (job) {
+      if (!picked) pickPlugin(job.pluginName);
+      const at = UI.toDate(job.startTime || job.createdAt);
+      if (at && !isNaN(at)) { $('#fTo').value = localYmd(at); syncFrom(); }
+    }
+    await load();
+    if (mid) showDetail(mid);
+    else if (eid) { if (job) showDetail(job.migrationId); else UI.toast('실행ID ' + eid + ' 를 찾지 못했습니다'); }
+  })();
   loadExports();
   // ---------- 실행 그룹 ----------
   async function loadGroups() {

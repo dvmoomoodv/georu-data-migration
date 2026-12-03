@@ -62,5 +62,25 @@ class ProductNoticeFormatTest {
         assertTrue(blocked.startsWith("⛔"), blocked);
         assertFalse(blocked.contains("단위"), blocked);
         assertTrue(blocked.contains("사유: 타겟에 기존 데이터"), blocked);
+        assertFalse(blocked.contains("날짜 분할"), blocked);   // 분할 없는 단계는 분할 줄이 없다
+    }
+
+    @Test
+    @DisplayName("시나리오 알림: 날짜 분할 단계는 기간 · 단위 · 구간 수와 실패 구간을 적는다")
+    void scenarioDivideLines() {
+        ProductNotifier n = new ProductNotifier(org.mockito.Mockito.mock(com.georu.core.notification.TelegramNotificationService.class),
+                org.mockito.Mockito.mock(UiNotificationRecorder.class));
+        String start = n.scenarioStartMessage(ProductNotifier.ScenarioStart.builder()
+                .groupId("SCF-1").scenarioName("데모 회원").testMode("NORMAL").stepCount(3).unitCount(15)
+                .divideLines(java.util.List.of("3단계 tb_member_login_log: 2025-10-01 ~ 2026-10-31 · 1개월 단위 · 13구간")).build());
+        assertTrue(start.contains("날짜 분할 단계\n• 3단계 tb_member_login_log: 2025-10-01 ~ 2026-10-31 · 1개월 단위 · 13구간"), start);
+
+        String step = n.scenarioStepMessage(ProductNotifier.ScenarioStep.builder()
+                .groupId("SCF-1").scenarioName("데모 회원").seq(3).stepCount(3).pluginName("demo.member").tableName("tb_member_login_log")
+                .status("PARTIAL").statusLabel("부분 성공").unitTotal(13).unitSuccess(12).unitFailed(1)
+                .divide("2025-10-01 ~ 2026-10-31 · 1개월 단위 · 13구간")
+                .problemRanges(java.util.List.of("3) 2025-12-01 ~ 2025-12-31 실패 - 타임아웃")).build());
+        assertTrue(step.contains("날짜 분할: 2025-10-01 ~ 2026-10-31 · 1개월 단위 · 13구간"), step);
+        assertTrue(step.contains("실패·미실행 구간\n3) 2025-12-01 ~ 2025-12-31 실패 - 타임아웃"), step);
     }
 }

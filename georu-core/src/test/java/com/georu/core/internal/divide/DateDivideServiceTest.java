@@ -120,8 +120,10 @@ class DateDivideServiceTest {
         assertThat(r.getTaskResults().get(1).getStatus()).isEqualTo(BatchStatus.FAILED);
         verify(tableMigrationService, times(3)).executeTableMigration(anyString(), anyString(), any());
         // 완료 알림은 1번, 판정 문구는 부분 성공. 진행 알림은 실패 구간만
+        // 기간 · 실패 구간도 함께 넘긴다 (2번째 구간만 실패)
         verify(telegram, times(1)).notifyDateDivideComplete(eq("DIV-test0001"), any(), any(), eq(3), eq(2), eq(1), eq(0),
-                eq("부분 성공"), anyLong(), anyLong(), anyLong(), any());
+                eq("부분 성공"), anyLong(), anyLong(), anyLong(), any(), any(), any(),
+                org.mockito.ArgumentMatchers.<java.util.List<String>>argThat(l -> l.size() == 1 && l.get(0).startsWith("2) ") && l.get(0).contains("실패")));
         verify(telegram, times(1)).notifyDateDivideProgress(any(), any(), anyInt(), anyInt(), any(), anyLong(), anyLong(), anyBoolean());
     }
 

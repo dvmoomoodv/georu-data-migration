@@ -67,18 +67,69 @@ window.UI = (function () {
   // 진행 막대. pct 가 null 이면 전체를 모르는 흐르는 막대 (todo-task 33 T14)
   const progress = (pct) => { if (pct == null) return '<div class="progress indet" title="진행 중 (전체 건수 모름)"><i></i></div>'; const v = Math.max(0, Math.min(100, Number(pct) || 0)); return `<div class="progress" title="${v.toFixed(1)}%"><i style="width:${v}%"></i></div>`; };
 
-  /** 주기 호출. 탭이 숨겨지면 멈춘다. 반환값으로 stop() */
-  function poll(fn, intervalMs) {
-    let timer = null, running = false;
-    const tick = async () => { if (document.hidden) return; if (running) return; running = true; try { await fn(); } catch (e) { console.warn(e); } finally { running = false; } };
-    tick(); timer = setInterval(tick, intervalMs);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
-    return () => clearInterval(timer);
+  // ---------- 화면 자동 갱신 주기 (모든 화면 공통, 이 브라우저에 저장 · 다른 탭에도 바로 적용) ----------
+  // 화면 데이터의 주기 갱신은 모두 UI.every 로 건다. 0 이면 자동 갱신 끔 (⟳ 새로고침 · 조건 변경으로만 갱신).
+  // 방금 시작한 실행 · 점검의 진행 추적(trackGroup · 화면별 2초 tick)은 끝나면 스스로 멈추므로 이 설정을 따르지 않는다
+  const REFRESH_KEY = 'ui.refreshSec', REFRESH_DEFAULT = 60;
+  const REFRESH_CHOICES = [0, 10, 30, 60, 120, 300, 600];
+  const refreshTasks = new Set();   // 주기가 바뀌면 다시 맞출 작업 (UI.every)
+  let refreshCache = null;          // 저장값 캐시. 바꿀 때와 다른 탭의 storage 이벤트 때만 새로 읽는다
+  function refreshSec() {
+    if (refreshCache === null) {
+      refreshCache = REFRESH_DEFAULT;
+      try { const v = localStorage.getItem(REFRESH_KEY); if (v !== null && REFRESH_CHOICES.includes(Number(v))) refreshCache = Number(v); } catch (e) { /* 저장소를 못 쓰면 기본값 */ }
+    }
+    return refreshCache;
   }
-  function confirmModal(title, html, okLabel, requireText) {
+  /** 작업 주기 ms (minSec: 그 작업의 최소 주기). 0 이면 자동 갱신 끔 */
+  const periodMs = (minSec) => { const s = refreshSec(); return s ? Math.max(s, minSec || 0) * 1000 : 0; };
+  const secLabel = (s) => s >= 60 ? (s / 60) + '분' : s + '초';
+  function applyRefresh() {
+    const s = refreshSec();
+    refreshTasks.forEach(reschedule => reschedule());
+    const sel = document.getElementById('tbRefresh');
+    if (sel) { sel.value = String(s); sel.classList.toggle('off', !s); }
+    // [data-refresh-label="최소초"] 칸: "1분마다" / "꺼짐"
+    document.querySelectorAll('[data-refresh-label]').forEach(el => el.textContent = s ? secLabel(Math.max(s, Number(el.dataset.refreshLabel) || 0)) + '마다' : '꺼짐');
+  }
+  function setRefreshSec(sec) {
+    try { localStorage.setItem(REFRESH_KEY, String(sec)); } catch (e) { /* 저장 못 해도 이 화면에는 적용 */ }
+    refreshCache = sec;
+    applyRefresh();
+  }
+  /** 상단 바 주기 선택 (layout 이 한 번 부른다) */
+  function refreshControl() {
+    const sel = document.getElementById('tbRefresh'); if (!sel) return;
+    sel.innerHTML = REFRESH_CHOICES.map(s => `<option value="${s}">${s ? secLabel(s) + (s === REFRESH_DEFAULT ? ' (기본)' : '') : '끔'}</option>`).join('');
+    sel.onchange = () => setRefreshSec(Number(sel.value));
+    window.addEventListener('storage', (e) => { if (e.key === REFRESH_KEY) { refreshCache = null; applyRefresh(); } });   // 다른 탭에서 바꾼 값
+    applyRefresh();
+  }
+  /**
+   * fn 을 GNB(상단 바) 자동 갱신 주기마다 부른다. 화면마다 따로 켜고 끄지 않는다 - 끄려면 GNB 에서 '끔'.
+   * 탭이 숨어 있는 동안 차례가 오면 미뤘다가 다시 보일 때 부른다. 앞 호출이 안 끝났으면 건너뛴다.
+   * opt.minSec: 이 작업의 최소 주기 (무거운 조회 · 5분 집계 그래프).
+   * opt.now: false 면 처음에 바로 부르지 않는다 (화면이 조건을 맞춘 뒤 첫 읽기를 직접 할 때)
+   */
+  function every(fn, opt) {
+    opt = opt || {};
+    let timer = null, busy = false, missed = false;
+    const run = async () => {
+      if (busy) return; busy = true; missed = false;
+      try { await fn(); } catch (e) { console.warn(e); } finally { busy = false; }
+    };
+    const tick = () => { if (document.hidden) missed = true; else run(); };
+    const reschedule = () => { clearInterval(timer); const ms = periodMs(opt.minSec); timer = ms ? setInterval(tick, ms) : null; };
+    refreshTasks.add(reschedule);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && missed && periodMs(opt.minSec)) run(); });
+    if (opt.now !== false) run();
+    reschedule();
+  }
+  /** opt.wide: 표처럼 넓은 내용용 폭 (.modal.wide) */
+  function confirmModal(title, html, okLabel, requireText, opt) {
     return new Promise((resolve) => {
       const bg = document.createElement('div'); bg.className = 'modal-bg open';
-      bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><div>${html}</div>
+      bg.innerHTML = `<div class="modal${opt && opt.wide ? ' wide' : ''}"><h2>${esc(title)}</h2><div>${html}</div>
         ${requireText ? `<div class="field" style="margin-top:10px"><label>확인을 위해 <b>${esc(requireText)}</b> 를 입력하세요</label><input id="mConfirmText" autocomplete="off"></div>` : ''}
         <div class="inline" style="justify-content:flex-end;margin-top:14px"><button class="btn" id="mCancel">취소</button><button class="btn primary" id="mOk">${esc(okLabel || '확인')}</button></div></div>`;
       document.body.appendChild(bg);
@@ -91,8 +142,17 @@ window.UI = (function () {
   const qs = (k) => new URLSearchParams(location.search).get(k);
   const executedBy = { get: () => { try { return localStorage.getItem('ui.executedBy') || ''; } catch (e) { return ''; } }, set: (v) => { try { v ? localStorage.setItem('ui.executedBy', v) : localStorage.removeItem('ui.executedBy'); } catch (e) { /* ignore */ } } };
   const $ = (sel, root) => (root || document).querySelector(sel);
-  /** 단일 실행 게이트 상태. 배너를 갱신하고 상태 객체를 돌려준다 */
-  async function gate() {
+  /**
+   * 단일 실행 게이트 상태. 배너를 갱신하고 상태 객체를 돌려준다.
+   * 주기 갱신끼리 겹치면(상단 칩 · 화면 경고) 진행 중인 요청을 나눠 쓰고, 실행 · 해제 같은 동작 직후에는 fresh=true 로 새로 묻는다
+   */
+  let gateP = null;
+  function gate(fresh) {
+    if (gateP && fresh !== true) return gateP;
+    const p = gateNow().finally(() => { if (gateP === p) gateP = null; });
+    return (gateP = p);
+  }
+  async function gateNow() {
     try {
       const g = await get('/api/migrate/gate');
       const el = document.getElementById('gateBanner');
@@ -266,14 +326,23 @@ window.UI = (function () {
     location.href = '/ui/execute?prefill=1';
   }
   /** 요청 JSON 요약 (이력·현황 표에 한 줄로): 청크·기간·분할·속성 */
+  /** 요청의 데이터 기간 · 날짜 분할 · 시간 윈도우 문구 목록 (실행 화면 조건 요약 · 이력 요약 공용) */
+  function periodText(r) {
+    const range = (r.startDate || '…') + ' ~ ' + (r.endDate || '…'), out = [];
+    if (r.enableDateDivision) out.push('분할 ' + (r.dateDivideUnit || '1m') + ' ' + range + (r.onUnitFailure ? ' · 실패 시 ' + (String(r.onUnitFailure).toUpperCase() === 'CONTINUE' ? '계속' : '멈춤') : ''));
+    else if (r.startDate || r.endDate) out.push('기간 ' + range);
+    if (r.enableTimeWindow) out.push('시간 윈도우 ' + (r.windowStartTime ? r.windowStartTime + '~' + (r.windowEndTime || '…') : '서버 설정'));
+    return out;
+  }
+  /** 이 PC 기준 yyyy-MM-dd (toISOString 은 UTC 라 한국 오전엔 하루 전으로 나온다) */
+  const localYmd = (d) => d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
   function requestSummary(json) {
     let r; try { r = typeof json === 'string' ? JSON.parse(json) : json; } catch (e) { return ''; }
     if (!r || typeof r !== 'object') return '';
     const parts = [];
     if (r.chunkSize) parts.push('청크 ' + r.chunkSize);
     if (r.testMaxItems) parts.push('최대 ' + r.testMaxItems + '건');
-    if (r.enableTimeWindow) parts.push('기간 ' + (r.startDate || '') + '~' + (r.endDate || ''));
-    if (r.enableDateDivision) parts.push('분할 ' + (r.dateDivideUnit || '') + (r.onUnitFailure ? ' 실패 시 ' + (String(r.onUnitFailure).toUpperCase() === 'STOP' ? '멈춤' : '계속') : ''));
+    parts.push(...periodText(r));
     const attrs = Object.keys(r).filter(k => /^attribute\d+$/.test(k) && r[k] != null && r[k] !== '').sort((a, b) => Number(a.slice(9)) - Number(b.slice(9)));
     if (attrs.length) parts.push(attrs.map(k => 'a' + k.slice(9) + '=' + r[k]).join(' '));
     if (r.cronExpression) parts.push('cron ' + r.cronExpression);
@@ -558,46 +627,6 @@ window.UI = (function () {
     if (hasUnsavedInput() && !await confirmModal('새로고침', '작성 중인 값이 있습니다. 새로고침하면 입력한 내용이 사라집니다.<br>새로고침할까요?', '새로고침')) return;
     location.replace(location.pathname + location.search);   // reload() 는 브라우저에 따라 입력값을 되살리므로 새로 연다
   }
-  /**
-   * 자동 갱신 제어 (시스템 화면): intervalMs 마다 run() 을 부르고, box 에 남은 시간·새로고침·정지/재개 버튼을 그린다.
-   * 탭이 숨겨진 동안 차례가 오면 미뤘다가 다시 보일 때 갱신한다. 재개하면 그때부터 다시 intervalMs 를 센다.
-   */
-  function autoRefresh(box, run, intervalMs) {
-    let stopped = false, busy = false, missed = false, nextAt = 0, lastAt = null;
-    box.innerHTML = '<button class="btn sm" type="button" data-ar="now">⟳ 새로고침</button><button class="btn sm" type="button" data-ar="toggle"></button>';
-    // 상태 글(마지막 · 다음 갱신)은 버튼 묶음 밖에 둔다 - 페이지 머리면 설명 줄 끝, 아니면 버튼 앞 (todo-task 33, 글이 길어도 버튼이 흩어지지 않게)
-    // 상태 글은 상자마다 하나 (설명 줄에 · 상태 가 쌓이지 않게). 한 상자에 한 번만 부르는 것이 전제다 - 타이머는 지우지 않는다
-    const desc = box.closest('.page-head') && box.closest('.page-head').querySelector('.page-desc');
-    let status = box._arStatus;
-    if (!status) {
-      status = document.createElement('span'); status.className = 'small muted'; status.dataset.ar = 'status'; box._arStatus = status;
-      if (desc) desc.append(' · ', status);
-    }
-    if (!desc) box.prepend(status);
-    const nowBtn = box.querySelector('[data-ar=now]'), toggle = box.querySelector('[data-ar=toggle]');
-    const mmss = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + p(s % 60); };
-    const clock = (d) => d ? p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) : '-';
-    function render() {
-      const last = '마지막 갱신 ' + clock(lastAt);
-      status.textContent = busy ? '갱신 중…' : stopped ? last + ' · 자동 갱신 정지됨' : last + ' · 다음 자동 갱신 ' + mmss(nextAt - Date.now());
-      toggle.textContent = stopped ? '▶ 자동 갱신 재개' : '⏸ 정지';
-      toggle.className = 'btn sm' + (stopped ? ' primary' : '');
-      nowBtn.disabled = busy;
-    }
-    async function refresh() {
-      if (busy) return; busy = true; missed = false; render();
-      try { await run(); } catch (e) { console.warn(e); } finally { busy = false; lastAt = new Date(); nextAt = Date.now() + intervalMs; render(); }
-    }
-    nowBtn.onclick = refresh;
-    toggle.onclick = () => { stopped = !stopped; if (!stopped) nextAt = Date.now() + intervalMs; render(); };
-    setInterval(() => {
-      if (!stopped && !busy && Date.now() >= nextAt) { if (document.hidden) missed = true; else refresh(); }
-      render();
-    }, 1000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && missed && !stopped) refresh(); });
-    refresh();
-    return { refresh, isStopped: () => stopped };
-  }
   // ---------- 좌측 메뉴 검색 · 그룹 접기 · 최근 메뉴 ----------
   function menuSearch() {
     const nav = document.getElementById('sbNav'), input = document.getElementById('sbSearch'), icon = document.getElementById('sbSearchIcon'), empty = document.getElementById('sbEmpty');
@@ -881,7 +910,7 @@ window.UI = (function () {
     if (el && !el.title && el.scrollWidth > el.clientWidth + 1) el.title = el.textContent.replace(/\s+/g, ' ').trim();
   });
 
-  return { api, get, post, del, toast, fmtDate, fmtShort, fmtMs, num, badge, statusBadge, esc, progress, poll, confirmModal, qs, $, executedBy, gate, notiSeen, notiRead, refreshNotiBadge, md, hasUnsavedInput, refreshPage, autoRefresh, logout, idleLock, can, canAny, readonlyPage,
+  return { api, get, post, del, toast, fmtDate, fmtShort, fmtMs, num, badge, statusBadge, esc, progress, confirmModal, qs, $, executedBy, gate, notiSeen, notiRead, refreshNotiBadge, md, hasUnsavedInput, refreshPage, logout, idleLock, can, canAny, readonlyPage,
     toggleSidebar, sysbar, lineChart, toDate, requestJson, runContext, runKind, prettyJson, openInExecute, requestSummary, menuSearch, slug, clock, appGuides,
-    guardFlow, autoPrecheckState, autoPrecheckBadge, autoPrecheckLine, groupView, groupBadge, bindGroupStop, trackGroup, pace, paceBar, paceRows, paceLine, filterMarks, env, envLine, envTable, ico, icons, iconBtn, avatar, crumbs };
+    guardFlow, autoPrecheckState, autoPrecheckBadge, autoPrecheckLine, groupView, groupBadge, unitBadge, ymd, localYmd, periodText, bindGroupStop, every, refreshControl, trackGroup, pace, paceBar, paceRows, paceLine, filterMarks, env, envLine, envTable, ico, icons, iconBtn, avatar, crumbs };
 })();

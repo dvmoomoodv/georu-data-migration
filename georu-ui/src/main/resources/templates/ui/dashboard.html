@@ -45,7 +45,7 @@
 </main>
 <script>
 (function () {
-  const { get, fmtDate, fmtMs, num, badge, esc, progress, poll, $ } = UI;
+  const { get, fmtDate, fmtMs, num, badge, esc, progress, $ } = UI;
   // 처음 시작 안내: 앱이 더한 안내서(guides/index-app.md)가 있으면 함께 안내 (닫으면 이 브라우저에서는 다시 안 뜸)
   async function loadStartHint() {
     try {
@@ -123,16 +123,16 @@
       UI.lineChart($('#spThreads'), s('threadCount'), { spark: true, height: 34, from, to });
     } catch (e) { /* 이력 테이블이 아직 없으면 생략 */ }
   }
-  loadLoad(); setInterval(loadLoad, 30000); loadTrend(); setInterval(loadTrend, 5 * 60 * 1000);
+  UI.every(loadLoad); UI.every(loadTrend, { minSec: 300 });   // 추이는 5분 집계라 5분보다 자주 읽지 않는다
   loadStartHint();
-  poll(async () => { await Promise.all([loadOverview(), loadRunning(), loadRecent()]); }, 5000);
+  UI.every(() => Promise.all([loadOverview(), loadRunning(), loadRecent()]));
   // 이관 환경 (설정값이라 한 번만)
   UI.env().then(e => {
     $('#envFlow').textContent = e.flow;
     $('#envProfile').innerHTML = e.production ? '<span class="badge err">⚠️ 운영 (' + esc(e.profile) + ')</span>' : '프로파일 <b>' + esc(e.profile) + '</b>';
     $('#envBody').innerHTML = UI.envTable(e);
   }).catch(err => { $('#envBody').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; });
-  loadDb(); setInterval(loadDb, 30000);
+  UI.every(loadDb);
 })();
 </script>
 </body>

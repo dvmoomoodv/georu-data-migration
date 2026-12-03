@@ -855,6 +855,15 @@ public abstract class AbstractTableMigrationStrategy implements TableMigrationSt
                 .reader(reader)
                 .processor(processor)
                 .writer(writer);
+        if (!(reader instanceof org.springframework.batch.item.ItemStream)) {
+            // 읽은 위치를 남기지 못하는 Reader(엑셀 · 업체 Reader 등): 시간 윈도우로 도중에 멈추면 이어 가지 않는다 (처음부터 다시 읽어 겹치므로)
+            chunkStepBuilder = chunkStepBuilder.listener(new org.springframework.batch.core.StepExecutionListener() {
+                @Override
+                public void beforeStep(@org.springframework.lang.NonNull org.springframework.batch.core.StepExecution se) {
+                    se.getJobExecution().getExecutionContext().putString(com.georu.core.internal.service.RunWindowGuard.CTX_RESUME_UNSUPPORTED, "true");
+                }
+            });
+        }
 
         // 리스너 조회 (ObjectProvider에서 조회 - 프록시 없이)
         MigrationChunkListener migrationChunkListener = migrationChunkListenerProvider != null ? migrationChunkListenerProvider.getIfAvailable() : null;

@@ -83,7 +83,7 @@ AI 페이지(`AI-ASSIST-PLAN.md`)의 고정 지식이 되고, 보류한 서포�
 |---|---|---|---|---|---|---|
 | F1 | 논리 삭제 제외 | `STATUS='D'`, `DEL_YN='Y'` | Source SQL WHERE 로 제외. 제외 건수를 문서에 적는다 | `tb_member/tb_post/tb_post_comment` `STATUS <> 'D'` | 자식도 같은 기준으로 제외해야 고아가 안 생김 | 소스(필터 후) = 적재, 고아 0 |
 | F2 | 삭제건 보존 | TOBE 도 삭제 표시를 가짐 | 제외하지 않고 코드 변환(B2 DELETED) | - | - | - |
-| F3 | 기간 이관 | 최근 N년만, 또는 나눠서 | 요청 `enableTimeWindow/startDate/endDate` + Source SQL 의 기간 컬럼 바인딩. 큰 테이블은 `enableDateDivision/dateDivideUnit` | `tb_member_login_log` LOGIN_DT, `tb_member` JOIN_DT | 기간 컬럼에 인덱스. 경계는 `>= start AND < end+1` | 기간별 건수 합 |
+| F3 | 기간 이관 | 최근 N년만, 또는 나눠서 | 요청 `startDate/endDate`(데이터 기간) + Source SQL 의 기간 컬럼 바인딩. 큰 테이블은 `enableDateDivision/dateDivideUnit` (분할 기간 = 같은 startDate/endDate, 필수). `enableTimeWindow` 는 실행 시간대 제한이라 기간과 무관 | `tb_member_login_log` LOGIN_DT, `tb_member` JOIN_DT | 기간 컬럼에 인덱스. 경계는 `>= start AND < end+1` | 기간별 건수 합 |
 | F4 | 이력 테이블 | 변경 이력(버전) 테이블 | 그대로 이관하되 정렬키 = (키, 버전) 유일 | 예제 추가 필요 | 최신본만 필요하면 `ROW_NUMBER()=1` | - |
 | F5 | 증분(재이관) | 1차 이관 뒤 추가분만 | F3 기간 + Target XML `ON DUPLICATE KEY UPDATE`(H1). 제품은 지우지 않으므로 UPSERT 가 아니면 차단 | - | 변경 감지 컬럼(MOD_DATE) 신뢰성 | 기존 데이터 무시 옵션 `ignoreExistingData` |
 

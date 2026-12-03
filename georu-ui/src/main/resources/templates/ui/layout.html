@@ -66,6 +66,7 @@
         <div th:if="${perm.canViewAny('dashboard', 'system')}" class="sysbar" id="sysbar" title="시스템 화면에서 추이를 볼 수 있습니다"><span class="it"><span class="k">시스템 지표 조회 중…</span></span></div>
         <span th:if="${perm.canViewAny('execute', 'scenario', 'excel', 'running', 'history')}" class="tb-chip" id="gateChip" title="단일 실행 게이트: 확인 중"><span class="gate-dot" id="gateDot"></span><span id="gateChipText">확인 중</span></span>
         <button class="tb-ico tb-refresh" type="button" onclick="UI.refreshPage()" title="화면 새로고침 (작성 중인 값이 있으면 먼저 확인)" aria-label="새로고침"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+        <select class="tb-refresh-sel" id="tbRefresh" data-refresh-ignore aria-label="화면 자동 갱신 주기" title="화면 자동 갱신 주기 - 모든 화면 공통, 이 브라우저에 저장 ('끔' 이면 ⟳ 로만 갱신. 실행 진행 추적은 따로 계속)"></select>
         <a class="tb-ico" id="helpLink" th:href="@{/ui/guide(name='screens')} + '#' + ${page}" title="이 화면 설명 (오른쪽 서랍)" aria-label="도움말" aria-haspopup="dialog"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8 1c0 1.7-2.4 2.2-2.4 3.7"/><path d="M12 17.3v.2"/></svg></a>
         <a th:if="${perm.canView('notifications')}" class="tb-ico tb-bell" id="tbBell" th:href="@{/ui/notifications}" title="알림" aria-label="알림"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 9a6 6 0 0 0-12 0c0 6.5-2.5 8-2.5 8h17S18 15.5 18 9"/><path d="M10.3 20.5a2 2 0 0 0 3.4 0"/></svg><span class="dot-count" id="tbBellCount" hidden></span></a>
         <div class="who">
@@ -97,20 +98,20 @@
       document.getElementById('sbToggle').onclick = UI.toggleSidebar;
       UI.menuSearch();   // 메뉴 검색 · 그룹 접기 · 최근 메뉴
       UI.clock();        // 메뉴 하단 현재 시간
-      // 모든 화면 공통 주기 갱신: 실행 게이트(배너·요약 바) 5초, 알림 수 15초, 시스템 지표 30초
+      // 모든 화면 공통 주기 갱신(실행 게이트 · 알림 수 · 시스템 지표)은 상단 바 자동 갱신 주기를 따른다 (UI.every)
       document.addEventListener('DOMContentLoaded', function () {
+        UI.refreshControl();   // 상단 바 주기 선택
         UI.crumbs();        // 페이지 머리 경로 (사이드바 지금 메뉴로 만든다, todo-task 33)
         UI.icons();         // 템플릿의 [data-ico] 아이콘 자리
         // 권한이 없는 위젯은 부르지 않는다 (todo-task 25)
-        if (UI.canAny(['execute', 'scenario', 'excel', 'running', 'history'])) { UI.gate(); setInterval(UI.gate, 5000); }
-        if (UI.can('notifications')) { UI.refreshNotiBadge(); setInterval(UI.refreshNotiBadge, 15000); }
-        if (UI.canAny(['dashboard', 'system'])) { UI.sysbar(); setInterval(UI.sysbar, 30000); }
+        if (UI.canAny(['execute', 'scenario', 'excel', 'running', 'history'])) UI.every(UI.gate);
+        if (UI.can('notifications')) UI.every(UI.refreshNotiBadge);
+        if (UI.canAny(['dashboard', 'system'])) UI.every(UI.sysbar);
         UI.filterMarks();   // 값이 들어간 필터 칸 표시
         UI.envLine();       // 실행 화면 상단 이관 환경 한 줄 (#envStrip 이 있는 화면)
       });
     })();</script>
 </div>
-<span th:fragment="refresh" class="page-refresh"></span>   <!-- 새로고침은 상단 바 ⟳ 로 통일 (프래그먼트는 호환용으로 비워 둠) -->
 <div id="gateBanner" th:fragment="gate" style="display:none"></div>
 <!-- 사용자 · 권한 관리 탭 (메뉴 "점검·관리 › 사용자 · 권한" 한 항목, 화면 2개) -->
 <div th:fragment="userTabs" class="tabs tab-links">

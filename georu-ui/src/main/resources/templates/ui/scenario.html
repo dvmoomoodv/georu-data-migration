@@ -244,9 +244,11 @@ tr.sel td{background:var(--hover, var(--c-a-37-99-235-08))}
       pick: () => showGroup(g.groupId)
     })) });
 
-  async function refreshWarn() {
-    const g = await UI.gate();
+  let warnTimer = null;
+  async function refreshWarn(fresh) {
+    const g = await UI.gate(fresh === true);
     $('#runningWarn').innerHTML = g.busy ? '<div class="alert err">단일 실행 규칙: 다른 이관이 끝날 때까지 새 실행은 거절(409)됩니다.</div>' : '';
+    clearTimeout(warnTimer); if (g.busy) warnTimer = setTimeout(() => refreshWarn(true), 5000);   // 바쁜 동안만 짧게 다시 확인
   }
 
   // ---------- 파일 올리기 → 설계기
@@ -256,7 +258,7 @@ tr.sel td{background:var(--hover, var(--c-a-37-99-235-08))}
   $('#reload').onclick = loadList;
   $('#check').onclick = doCheck;
   $('#run').onclick = doRun;
-  loadList(); refreshWarn(); setInterval(refreshWarn, 10000);
+  loadList(); UI.every(refreshWarn);
   if (UI.qs('groupId')) showGroup(UI.qs('groupId'));
   if (UI.qs('check') === '1') { const t = setInterval(() => { if (current) { clearInterval(t); doCheck(); } }, 300); }
 })();

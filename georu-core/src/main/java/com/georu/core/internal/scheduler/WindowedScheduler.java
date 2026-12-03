@@ -1,37 +1,47 @@
 package com.georu.core.internal.scheduler;
 
-import com.georu.core.internal.config.RunWindowProps;
+import com.georu.core.internal.gate.ExecutionGate;
+import com.georu.core.internal.gate.ExecutionUnit;
+import com.georu.core.internal.gate.ExecutionUnitType;
+import com.georu.core.internal.service.MigrationJobService;
 import com.georu.core.internal.service.RunWindowGuard;
+import com.georu.core.internal.service.TableMigrationService;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.batch.core.*;
+import org.springframework.batch.core.JobExecution;
+import org.springframework.batch.core.JobInstance;
+import org.springframework.batch.core.JobParameters;
 import org.springframework.batch.core.explore.JobExplorer;
-import org.springframework.batch.core.launch.JobLauncher;
-import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.context.ApplicationContext;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
- * 시간 윈도우 기반 자동 재시작 스케줄러
- * 
- * 시간 윈도우 제한으로 중단된 Job들을 허용 시간대에 자동으로 재시작합니다.
- * 
- * 주요 기능:
- * 1. 중단된 Job 감지 및 추적
- * 2. 허용 시간대에서 자동 재시작
- * 3. 중복 실행 방지
- * 4. 재시작 이력 관리
- * 
- * 설정:
- * - georu.scheduler.enabled: true로 설정 시 활성화
- * - georu.scheduler.cron: 스케줄링 주기 설정
+ * 시간 윈도우 재시작 스케줄러: 시간 윈도우로 멈춘 테이블 이관 Job 을 허용 시간대에 <b>멈춘 곳부터 이어서</b> 돌린다.
+ *
+ * <ul>
+ *   <li>찾기: 테이블마다(Job 이름 <code>&lt;플러그인&gt;-MigrationJob_&lt;테이블&gt;</code>) 가장 최근 인스턴스의 마지막 실행이
+ *       시간 윈도우로 멈춘 것({@link RunWindowGuard#isTimeWindowStop}). 멈춘 뒤 같은 테이블을 새로 돌렸으면 그쪽이 최근이라 이어 가지 않는다.</li>
+ *   <li>이어 가기: 원래 Job 파라미터 그대로 테이블 이관 경로({@link TableMigrationService})로 다시 낸다 - Spring Batch 가 같은 인스턴스를
+ *       재시작해 끝난 단계는 건너뛰고 멈춘 단계는 Reader 가 남긴 위치부터 읽는다. JobOperator.restart 대신 이 경로를 쓰는 것은 전략의
+ *       migrationId · 실행 게이트 등록 · 리스너를 직접 실행과 똑같이 타기 위해서다. 끝나면 이력(migration_jobs)도 직접 실행처럼 마무리한다.</li>
+ *   <li>단일 실행 규칙: 게이트가 바쁘면 찾지도 않고, 비어 있으면 한 주기에 하나만 낸다. 실행기는 동기라 별도 스레드에서 돌린다.</li>
+ *   <li>날짜 분할 · 시나리오 구간 Job(divideGroupId)은 건드리지 않는다 - 그룹이 허용 시간대까지 기다렸다가 이어 간다.</li>
+ * </ul>
+ *
+ * 설정: georu.scheduler.enabled=true 로 켠다, georu.scheduler.cron 주기 (기본 10분). 요청 허용 시간대는 서버 georu.run-window 가 꺼져 있어도 지킨다.
  */
 @Component
 @RequiredArgsConstructor
@@ -39,248 +49,114 @@ import java.util.concurrent.ConcurrentHashMap;
 @ConditionalOnProperty(prefix = "georu.scheduler", name = "enabled", havingValue = "true")
 public class WindowedScheduler {
 
-    private final com.georu.core.internal.gate.ExecutionGate executionGate;
-    
+    /** 이보다 오래된 멈춤은 이어 가지 않는다 (하루 한 번 열리는 허용 시간대 + 여유) */
+    static final Duration LOOKBACK = Duration.ofHours(48);
+    /** 같은 멈춤을 이어 내다 이만큼 실패하면 그만둔다 (플러그인이 없어졌거나 파라미터가 맞지 않는 경우 등) */
+    static final int MAX_FAILURES = 3;
+
+    private final ExecutionGate executionGate;
     private final RunWindowGuard runWindowGuard;
-    private final RunWindowProps runWindowProps;
     private final JobExplorer jobExplorer;
-    private final JobLauncher jobLauncher;
-    @SuppressWarnings("unused")
-    private final JobRepository jobRepository;
-    private final ApplicationContext applicationContext;
-    
+    private final TableMigrationService tableMigrationService;
+    private final MigrationJobService migrationJobService;
+
     /**
-     * 재시작 대기 중인 Job 추적
-     * Key: JobExecution ID, Value: 마지막 재시작 시도 시간
+     * 이어 돌리기 스레드 - 실행기가 동기라 Job 이 끝날 때까지 걸리므로 다른 @Scheduled 작업을 막지 않게 따로 둔다.
+     * 데몬: 앱 종료 때 직접 실행(공용 풀)과 똑같이 MigrationShutdownHandler 가 실행 중 Job 을 멈추고 정리하며, 이 스레드가 JVM 종료를 붙잡지 않는다
      */
-    private final Set<Long> pendingRestartJobs = ConcurrentHashMap.newKeySet();
-    
-    /**
-     * 재시작 시도 횟수 추적
-     * Key: JobExecution ID, Value: 시도 횟수
-     */
-    private final ConcurrentHashMap<Long, Integer> restartAttempts = new ConcurrentHashMap<>();
-    
-    /**
-     * 최대 재시작 시도 횟수
-     */
-    private static final int MAX_RESTART_ATTEMPTS = 3;
-    
-    /**
-     * 주기적으로 중단된 Job들을 확인하고 재시작 시도
-     * 
-     * 기본 설정: 10분마다 실행 (application.yml에서 변경 가능)
-     */
+    private final ExecutorService resumeExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "time-window-resume");
+        t.setDaemon(true);
+        return t;
+    });
+    /** 이어 돌리기를 낸(대기 · 실행 중) 인스턴스 - 게이트를 끈 환경에서 같은 멈춤을 두 번 내지 않게 */
+    private final Set<Long> resuming = ConcurrentHashMap.newKeySet();
+    /** 멈춘 실행별 이어 내기 실패 횟수 */
+    private final Map<Long, Integer> failures = new ConcurrentHashMap<>();
+
     @Scheduled(cron = "${georu.scheduler.cron:0 0/10 * * * *}")
     public void checkAndRestartJobs() {
-        if (!runWindowProps.isEnabled()) {
-            log.debug("🕐 Time window control is disabled, skipping scheduler check");
-            return;
+        if (executionGate.isBusy()) {
+            return;   // 다른 이관이 돌고 있으면 낼 수도 없으니 찾지도 않는다
         }
-        
-        log.debug("🔍 Checking for jobs to restart...");
-        
         try {
-            // 1. 현재 시간 윈도우 상태 확인
-            boolean currentlyAllowed = runWindowGuard.isAllowedNow(true);
-            if (!currentlyAllowed) {
-                log.debug("🔴 Current time is not allowed for job execution, skipping restart check");
-                return;
+            long started = System.currentTimeMillis();
+            List<JobExecution> stopped = findStoppedByTimeWindow();
+            long tookMs = System.currentTimeMillis() - started;
+            if (tookMs > 2000) {   // 테이블(Job 이름)마다 메타를 읽는다 - 운영 저장소가 느리면 주기를 늘린다
+                log.warn("🐢 시간 윈도우 재개 확인이 오래 걸림: {}ms (멈춘 Job {}개). georu.scheduler.cron 주기를 늘리세요", tookMs, stopped.size());
+            } else {
+                log.debug("시간 윈도우 재개 확인 {}ms, 멈춘 Job {}개", tookMs, stopped.size());
             }
-            
-            // 2. 시간 윈도우로 인해 중단된 Job들 찾기
-            List<JobExecution> terminatedJobs = findTimeWindowTerminatedJobs();
-            
-            // 3. 재시작 가능한 Job들 필터링 및 재시작
-            for (JobExecution jobExecution : terminatedJobs) {
-                if (canRestart(jobExecution)) {
-                    attemptRestart(jobExecution);
+            stopped.stream()
+                    .filter(e -> runWindowGuard.isAllowedNow(e.getJobParameters()))
+                    .findFirst()
+                    .ifPresent(this::resume);   // 게이트가 하나뿐이라 한 주기에 하나만
+        } catch (Exception e) {
+            log.error("❌ 시간 윈도우 재개 확인 중 오류", e);
+        }
+    }
+
+    /** 시간 윈도우로 멈춘 테이블 이관 Job 의 마지막 실행들 (먼저 멈춘 것부터). 테이블마다 최근 인스턴스 하나만 보고, 구간 Job · 오래된 것은 뺀다 */
+    List<JobExecution> findStoppedByTimeWindow() {
+        LocalDateTime since = LocalDateTime.now().minus(LOOKBACK);
+        List<JobExecution> out = new ArrayList<>();
+        for (String name : jobExplorer.getJobNames()) {
+            if (!name.contains("-MigrationJob_")) {
+                continue;
+            }
+            for (JobInstance instance : jobExplorer.getJobInstances(name, 0, 1)) {
+                JobExecution last = jobExplorer.getLastJobExecution(instance);
+                if (RunWindowGuard.isTimeWindowStop(last) && endOf(last).isAfter(since)
+                        && last.getJobParameters().getString("divideGroupId") == null
+                        && !resuming.contains(instance.getInstanceId()) && failures.getOrDefault(last.getId(), 0) < MAX_FAILURES) {
+                    out.add(last);
                 }
             }
-            
-            // 4. 완료된 Job들 정리
-            cleanupCompletedJobs();
-            
-        } catch (Exception e) {
-            log.error("❌ Error during scheduled job restart check", e);
         }
+        out.sort(Comparator.comparing(WindowedScheduler::endOf));
+        return out;
     }
-    
-    /**
-     * 시간 윈도우로 인해 중단된 Job들 찾기
-     * 
-     * @return 중단된 JobExecution 목록
-     */
-    @SuppressWarnings("unused")
-    private List<JobExecution> findTimeWindowTerminatedJobs() {
-        try {
-            // 최근 24시간 내의 Job 실행 중에서 STOPPED 상태인 것들 조회
-            LocalDateTime since = LocalDateTime.now().minusHours(24);
-            
-            return jobExplorer.findRunningJobExecutions("migrationJob").stream()
-                .filter(jobExecution -> {
-                    // STOPPED 상태이고 시간 윈도우로 인한 중단인지 확인
-                    if (jobExecution.getStatus() != BatchStatus.STOPPED) {
-                        return false;
-                    }
-                    
-                    // ExecutionContext에서 중단 사유 확인
-                    String terminationReason = jobExecution.getExecutionContext()
-                        .getString("terminationReason", "");
-                    
-                    return terminationReason.contains("Time window restriction");
-                })
-                .toList();
-                
-        } catch (Exception e) {
-            log.error("❌ Error finding terminated jobs", e);
-            return List.of();
-        }
+
+    private static LocalDateTime endOf(JobExecution e) {
+        return e.getEndTime() != null ? e.getEndTime() : e.getCreateTime() != null ? e.getCreateTime() : LocalDateTime.MIN;
     }
-    
-    /**
-     * Job 재시작 가능 여부 확인
-     * 
-     * @param jobExecution 확인할 JobExecution
-     * @return 재시작 가능하면 true
-     */
-    private boolean canRestart(JobExecution jobExecution) {
-        Long jobExecutionId = jobExecution.getId();
-        
-        // 1. 이미 재시작 대기 중인지 확인
-        if (pendingRestartJobs.contains(jobExecutionId)) {
-            log.debug("🔄 Job {} is already pending restart", jobExecutionId);
+
+    /** 게이트를 잡고 같은 파라미터로 다시 낸다. 게이트가 바쁘면 false (다음 주기에 다시) */
+    boolean resume(JobExecution stopped) {
+        JobParameters params = stopped.getJobParameters();
+        String plugin = params.getString("pluginName"), table = params.getString("tableName"), migrationId = params.getString("migrationId");
+        ExecutionUnit unit = executionGate.tryAcquire(ExecutionUnitType.SCHEDULE, "시간 윈도우 재개 " + plugin + "." + table, "SCHEDULER");
+        if (unit == null) {
+            log.info("⏭️ 시간 윈도우 재개 미룸 (다른 이관 실행 중): {}.{} jobExecutionId={}", plugin, table, stopped.getId());
             return false;
         }
-        
-        // 2. 최대 재시작 시도 횟수 확인
-        int attempts = restartAttempts.getOrDefault(jobExecutionId, 0);
-        if (attempts >= MAX_RESTART_ATTEMPTS) {
-            log.warn("⚠️ Job {} has exceeded maximum restart attempts ({})", 
-                    jobExecutionId, MAX_RESTART_ATTEMPTS);
-            return false;
-        }
-        
-        // 3. Job이 재시작 가능한 상태인지 확인
-        if (!jobExecution.getStatus().isGreaterThan(BatchStatus.STOPPING)) {
-            log.debug("🔄 Job {} is not in a restartable state: {}", 
-                    jobExecutionId, jobExecution.getStatus());
-            return false;
-        }
-        
-        // 4. enableTimeWindow 파라미터 확인
-        JobParameters jobParameters = jobExecution.getJobParameters();
-        boolean enableTimeWindow = Boolean.parseBoolean(
-            jobParameters.getString("enableTimeWindow", "false"));
-        
-        if (!enableTimeWindow) {
-            log.debug("🔄 Job {} does not have time window enabled", jobExecutionId);
-            return false;
-        }
-        
+        log.info("▶️ 시간 윈도우 허용 - 멈췄던 Job 을 이어서 실행: {}.{} (jobExecutionId={}, migrationId={})", plugin, table, stopped.getId(), migrationId);
+        Long instanceId = stopped.getJobInstance().getInstanceId();
+        resuming.add(instanceId);
+        resumeExecutor.submit(() -> {
+            try {
+                JobExecution resumed = tableMigrationService.executeTableMigration(plugin, table, params);
+                // 직접 실행처럼 이력 마무리 (상태 · 종료 시각 · 소요). 또 시간 윈도우로 멈췄으면 '완료' 로 덮지 않는다 (다음 허용 시간대에 다시 이어 감)
+                if (migrationId != null && resumed != null && !RunWindowGuard.isTimeWindowStop(resumed)) {
+                    migrationJobService.completeMigrationJob(migrationId, resumed);
+                }
+            } catch (Exception e) {
+                int n = failures.merge(stopped.getId(), 1, Integer::sum);
+                log.error("❌ 시간 윈도우 재개 실패 ({}/{}): {}.{} jobExecutionId={}", n, MAX_FAILURES, plugin, table, stopped.getId(), e);
+                if (migrationId != null) {
+                    migrationJobService.failMigrationJob(migrationId, "시간 윈도우 재개 실패 (" + n + "/" + MAX_FAILURES + "): " + e.getMessage(), null);
+                }
+            } finally {
+                resuming.remove(instanceId);
+                executionGate.close(unit);
+            }
+        });
         return true;
     }
-    
-    /**
-     * Job 재시작 시도
-     * 
-     * @param jobExecution 재시작할 JobExecution
-     */
-    private void attemptRestart(JobExecution jobExecution) {
-        Long jobExecutionId = jobExecution.getId();
-        String jobName = jobExecution.getJobInstance().getJobName();
-        String tableName = jobExecution.getJobParameters().getString("tableName", "unknown");
-        
-        try {
-            // 재시작 대기 목록에 추가
-            pendingRestartJobs.add(jobExecutionId);
-            
-            // 재시작 시도 횟수 증가
-            int attempts = restartAttempts.getOrDefault(jobExecutionId, 0) + 1;
-            restartAttempts.put(jobExecutionId, attempts);
-            
-            log.info("🔄 Attempting to restart job: {} (table: {}, attempt: {}/{})", 
-                    jobName, tableName, attempts, MAX_RESTART_ATTEMPTS);
-            
-            // Job 재시작 실행
-            JobParameters originalParams = jobExecution.getJobParameters();
-            JobParametersBuilder builder = new JobParametersBuilder(originalParams);
-            
-            // 재시작 시간 추가 (중복 방지용)
-            builder.addLong("restartTimestamp", System.currentTimeMillis());
-            builder.addLong("restartAttempt", (long) attempts);
-            
-            JobParameters restartParams = builder.toJobParameters();
-            
-            // 새로운 Job 인스턴스로 재시작
-            //Job job = jobExecution.getJobInstance().getJob();
-            Job job = applicationContext.getBean(jobName, Job.class);
-            com.georu.core.internal.gate.ExecutionUnit gateUnit = executionGate.tryAcquire(
-                    com.georu.core.internal.gate.ExecutionUnitType.SCHEDULE, "restart " + jobName + " " + tableName, "SCHEDULER");
-            if (gateUnit == null) {
-                log.warn("⏭️ 재시작 건너뜀(다른 이관 실행 중): jobExecutionId={}", jobExecutionId);
-                restartAttempts.put(jobExecutionId, attempts - 1);
-                return;
-            }
-            JobExecution newJobExecution;
-            try {
-                newJobExecution = jobLauncher.run(job, restartParams);
-                executionGate.registerJob(newJobExecution.getId());
-            } finally {
-                executionGate.close(gateUnit);
-            }
-            
-            log.info("✅ Job restart initiated: {} -> {} (table: {})", 
-                    jobExecutionId, newJobExecution.getId(), tableName);
-            
-        } catch (Exception e) {
-            log.error("❌ Failed to restart job: {} (table: {})", jobName, tableName, e);
-            
-            // 실패 시 대기 목록에서 제거
-            pendingRestartJobs.remove(jobExecutionId);
-            
-        } finally {
-            // 재시작 시도 완료 후 대기 목록에서 제거
-            pendingRestartJobs.remove(jobExecutionId);
-        }
-    }
-    
-    /**
-     * 완료된 Job들 정리
-     */
-    private void cleanupCompletedJobs() {
-        try {
-            // 완료된 Job들의 재시작 시도 기록 정리
-            restartAttempts.entrySet().removeIf(entry -> {
-                Long jobExecutionId = entry.getKey();
-                try {
-                    JobExecution jobExecution = jobExplorer.getJobExecution(jobExecutionId);
-                    if (jobExecution != null && jobExecution.getStatus().isGreaterThan(BatchStatus.STARTED)) {
-                        log.debug("🧹 Cleaning up completed job: {}", jobExecutionId);
-                        return true;
-                    }
-                } catch (Exception e) {
-                    log.debug("🧹 Cleaning up job record (not found): {}", jobExecutionId);
-                    return true;
-                }
-                return false;
-            });
-            
-        } catch (Exception e) {
-            log.warn("⚠️ Error during cleanup", e);
-        }
-    }
-    
-    /**
-     * 스케줄러 상태 정보 반환
-     * 
-     * @return 상태 정보 문자열
-     */
-    public String getSchedulerStatus() {
-        return String.format("WindowedScheduler: enabled=%s, pendingJobs=%d, trackedJobs=%d, timeWindow=%s",
-                runWindowProps.isEnabled(),
-                pendingRestartJobs.size(),
-                restartAttempts.size(),
-                runWindowGuard.getStatusInfo());
+
+    @PreDestroy
+    void shutdown() {
+        resumeExecutor.shutdown();   // 새 작업은 받지 않는다. 돌던 Job 은 MigrationShutdownHandler 가 멈추고 정리한다
     }
 }

@@ -5,6 +5,7 @@ import com.georu.core.internal.divide.DateDivideConfig;
 import com.georu.core.internal.divide.DateDivideService;
 import com.georu.core.internal.divide.DateInputs;
 import com.georu.core.internal.divide.DateRange;
+import com.georu.core.internal.divide.DivideText;
 import com.georu.core.internal.gate.ExecutionGate;
 import com.georu.core.internal.gate.ExecutionUnit;
 import com.georu.core.internal.gate.ExecutionUnitType;
@@ -106,6 +107,11 @@ public class ScenarioRunService {
                     String unitLabel, UnitFailurePolicy onUnitFailure, StepStopPolicy onStepStop) {
         boolean divided() {
             return step.getDivide() != null;
+        }
+
+        /** 알림용 "2025-10-01 ~ 2026-10-31 · 1개월 단위 · 13구간" */
+        String divideSummary() {
+            return DivideText.summary(request.getStartDate(), request.getEndDate(), unitLabel, ranges.size());
         }
     }
 
@@ -356,6 +362,8 @@ public class ScenarioRunService {
             notifier.scenarioStart(ProductNotifier.ScenarioStart.builder()
                     .groupId(groupId).scenarioName(def.getName()).testMode(mode).stepCount(plans.size())
                     .unitCount(plans.stream().mapToInt(p -> p.ranges().size()).sum()).executedBy(executedBy)
+                    .divideLines(plans.stream().filter(StepPlan::divided)
+                            .map(p -> p.seq() + "단계 " + p.step().getTable() + ": " + p.divideSummary()).toList())
                     .build());
         } catch (Exception e) {
             log.warn("시나리오 시작 알림 실패 {}: {}", groupId, e.getMessage());
@@ -390,6 +398,8 @@ public class ScenarioRunService {
                     .unitNotRun(run == null ? p.ranges().size() : run.notRunCount())
                     .processedSum(run == null ? 0 : run.results().stream().mapToLong(r -> r.getProcessedCount()).sum())
                     .durationMs(durationMs).detail(blockReason).next(next)
+                    .divide(p.divided() ? p.divideSummary() : null)
+                    .problemRanges(run != null && p.divided() ? DivideText.problemLines(run.results()) : List.of())
                     .build());
         } catch (Exception e) {
             log.warn("시나리오 단계 알림 실패 {} {}단계: {}", groupId, p.seq(), e.getMessage());

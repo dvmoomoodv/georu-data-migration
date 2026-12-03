@@ -4,7 +4,7 @@
 <body>
 <header th:replace="~{ui/layout :: nav}"></header>
 <main>
-    <div class="page-head"><h1>시스템</h1><p class="page-desc">프로파일 <b th:text="${activeProfile}"></b> · 5분마다 자동 갱신</p><div class="page-acts"><span id="autoRefresh" class="page-refresh"></span></div></div>
+    <div class="page-head"><h1>시스템</h1><p class="page-desc">프로파일 <b th:text="${activeProfile}"></b> · 자동 갱신 <span data-refresh-label="60"></span> (상단 주기, 이 화면은 최소 1분)</p></div>
     <div class="card" data-collapse="load" data-collapse-sum="#nowCpu,#nowHeap,#nowThreads,#nowJobs">
         <h2 class="card-head">부하 추이 <span class="small muted">5분마다 운영 저장소에 기록 · 7일 보관 · 마우스를 올리면 시각별 값</span>
             <span class="inline small" data-refresh-ignore style="margin-left:auto;font-weight:normal">기간
@@ -39,7 +39,7 @@
           </div>
           <div id="clResult" class="mt-8"></div>
     </aside>
-    <aside class="sp" data-panel="perf" data-title="성능 지표 (원본)" data-width="640" data-more-desc="지표 원문 JSON (5분마다 갱신)" data-dock-label="성능 지표" data-dock-icon="activity">
+    <aside class="sp" data-panel="perf" data-title="성능 지표 (원본)" data-width="640" data-more-desc="지표 원문 JSON (화면 자동 갱신 때 함께 갱신)" data-dock-label="성능 지표" data-dock-icon="activity">
         <div class="small"><a th:if="${adminConsoleEnabled}" class="small" th:href="@{/admin}" target="_blank" title="Spring Boot Admin - JVM 메모리·GC·스레드 덤프·지표 탐색">상세 진단: 서버 진단 ↗</a></div>
         <pre id="perf">…</pre>
     </aside>
@@ -170,8 +170,9 @@
   };
   $('#range').onchange = trend;
   async function perf() { try { $('#perf').textContent = JSON.stringify(await get('/api/status/performance'), null, 2); } catch (e) { $('#perf').textContent = e.message; } }
-  // 전체 현황을 5분마다 갱신. 새로고침 버튼은 즉시 갱신, 정지 버튼은 자동 갱신만 멈춘다(재개 시 5분부터 다시 셈)
-  UI.autoRefresh($('#autoRefresh'), () => Promise.all([trend(), health(), overview(), db(), plugins(), perf()]), 5 * 60 * 1000);
+  // 전체 현황은 GNB 자동 갱신 주기(이 화면은 최소 1분)마다, 부하 추이는 5분 집계라 최소 5분마다 (기간을 바꾸면 바로 읽음)
+  UI.every(() => Promise.all([health(), overview(), db(), plugins(), perf()]), { minSec: 60 });
+  UI.every(trend, { minSec: 300 });
 })();
 </script>
 </body>

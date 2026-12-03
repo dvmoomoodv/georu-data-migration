@@ -46,7 +46,7 @@ class DateDivideConfigTest {
 
             assertThat(config.getUnit()).isEqualTo(DateDivideUnit.MONTH);
             assertThat(config.getAmount()).isEqualTo(1);
-            assertThat(config.getLabel()).isEqualTo("1월");
+            assertThat(config.getLabel()).isEqualTo("1개월");
         }
 
         @Test
@@ -120,7 +120,7 @@ class DateDivideConfigTest {
 
             assertThat(config.getUnit()).isEqualTo(DateDivideUnit.MONTH);
             assertThat(config.getAmount()).isEqualTo(3);
-            assertThat(config.getLabel()).isEqualTo("3월");
+            assertThat(config.getLabel()).isEqualTo("3개월");
         }
 
         @Test

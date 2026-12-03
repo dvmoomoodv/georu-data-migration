@@ -139,4 +139,69 @@ class AbstractPagingItemReaderTestModeTest {
         r.read();
         assertEquals(25L, se.getExecutionContext().getLong(AbstractPagingItemReader.CTX_READER_TOTAL));
     }
+
+    @Test
+    @DisplayName("재시작: 커밋 때 읽은 건수를 남기고(update), 다시 열면(open) 그 다음 행부터 읽는다")
+    void restartResumesAfterCommittedPosition() throws Exception {
+        InMemoryReader first = new InMemoryReader();
+        StepExecution se1 = step("NORMAL", null);
+        first.beforeStep(se1);
+        first.open(se1.getExecutionContext());
+        for (int i = 0; i < 13; i++) {
+            first.read();
+        }
+        first.update(se1.getExecutionContext());   // 청크 커밋 때 Spring Batch 가 부른다
+        assertEquals(13, se1.getExecutionContext().getInt(AbstractPagingItemReader.CTX_READ_POSITION));
+
+        // 멈춘 뒤 같은 파라미터로 재시작 - Spring Batch 가 Step 실행 컨텍스트를 이어 준다
+        InMemoryReader again = new InMemoryReader();
+        StepExecution se2 = step("NORMAL", null);
+        se2.getExecutionContext().putInt(AbstractPagingItemReader.CTX_READ_POSITION, 13);
+        again.beforeStep(se2);
+        again.open(se2.getExecutionContext());
+        assertEquals("row-14", again.read());
+        assertEquals(11, drain(again));   // row-15 ~ row-25
+        again.update(se2.getExecutionContext());
+        assertEquals(25, se2.getExecutionContext().getInt(AbstractPagingItemReader.CTX_READ_POSITION));
+    }
+
+    @Test
+    @DisplayName("재시작 위치가 페이지 경계면 다음 페이지부터, 끝이면 더 읽지 않는다")
+    void restartAtPageBoundaryAndEnd() throws Exception {
+        InMemoryReader r = new InMemoryReader();
+        StepExecution se = step("NORMAL", null);
+        se.getExecutionContext().putInt(AbstractPagingItemReader.CTX_READ_POSITION, 20);
+        r.beforeStep(se);
+        r.open(se.getExecutionContext());
+        assertEquals("row-21", r.read());
+
+        InMemoryReader done = new InMemoryReader();
+        StepExecution se2 = step("NORMAL", null);
+        se2.getExecutionContext().putInt(AbstractPagingItemReader.CTX_READ_POSITION, 25);
+        done.beforeStep(se2);
+        done.open(se2.getExecutionContext());
+        assertNull(done.read());
+    }
+
+    @Test
+    @DisplayName("재시작 때 원천 건수가 멈추기 전과 다르면 표시를 남긴다 (완료 판정 경고), 같으면 남기지 않는다")
+    void restartMarksSourceChange() throws Exception {
+        InMemoryReader changed = new InMemoryReader();   // 지금 원천 25건
+        StepExecution se = step("NORMAL", null);
+        se.getExecutionContext().putInt(AbstractPagingItemReader.CTX_READ_POSITION, 10);
+        se.getExecutionContext().putLong(AbstractPagingItemReader.CTX_READER_TOTAL, 20L);   // 멈추기 전에는 20건
+        changed.beforeStep(se);
+        changed.open(se.getExecutionContext());
+        changed.read();
+        assertEquals("20 → 25", se.getExecutionContext().getString(AbstractPagingItemReader.CTX_SOURCE_CHANGED));
+
+        InMemoryReader same = new InMemoryReader();
+        StepExecution se2 = step("NORMAL", null);
+        se2.getExecutionContext().putInt(AbstractPagingItemReader.CTX_READ_POSITION, 10);
+        se2.getExecutionContext().putLong(AbstractPagingItemReader.CTX_READER_TOTAL, 25L);
+        same.beforeStep(se2);
+        same.open(se2.getExecutionContext());
+        same.read();
+        assertFalse(se2.getExecutionContext().containsKey(AbstractPagingItemReader.CTX_SOURCE_CHANGED));
+    }
 }

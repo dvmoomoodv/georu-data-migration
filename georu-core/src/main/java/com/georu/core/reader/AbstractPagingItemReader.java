@@ -10,7 +10,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.batch.core.ExitStatus;
 import org.springframework.batch.core.StepExecution;
 import org.springframework.batch.core.StepExecutionListener;
+import org.springframework.batch.item.ExecutionContext;
 import org.springframework.batch.item.ItemReader;
+import org.springframework.batch.item.ItemStream;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.NonNull;
 
@@ -33,7 +35,17 @@ import java.util.concurrent.atomic.AtomicInteger;
  * @param <M> Mapper type
  */
 @Slf4j
-public abstract class AbstractPagingItemReader<T, M> implements ItemReader<T>, StepExecutionListener {
+public abstract class AbstractPagingItemReader<T, M> implements ItemReader<T>, ItemStream, StepExecutionListener {
+
+    /**
+     * 재시작 위치: 커밋까지 읽은 건수를 Step 실행 컨텍스트에 남긴다 ({@link #update}, 청크 커밋마다).
+     * 시간 윈도우 등으로 멈춘 Job 을 같은 파라미터로 다시 내면 Spring Batch 가 이 컨텍스트를 이어 주고, Reader 는 그 다음 행부터 읽는다
+     * (Source SQL 은 정렬키로 정렬돼 있어 offset 이 같은 행을 가리킨다)
+     */
+    public static final String CTX_READ_POSITION = "georu.reader.readCount";
+    /** 재시작 때 원천 건수가 멈추기 전과 다르면 "이전 → 지금" 을 남긴다 (Step 실행 컨텍스트). 완료 판정이 경고로 올린다 */
+    public static final String CTX_SOURCE_CHANGED = "georu.reader.sourceChangedWhileStopped";
+    private int restartFrom = 0;
 
     /**
      * Reader 가 시작 때 센 전체 건수를 남기는 StepExecutionContext 키 (todo-task 39). 청크가 커밋될 때 운영 저장소에 함께 저장되어
@@ -158,6 +170,7 @@ public abstract class AbstractPagingItemReader<T, M> implements ItemReader<T>, S
         this.currentIterator = null;
         this.currentPage = 0;
         this.readCount = 0;
+        this.restartFrom = 0;   // open() 이 재시작 위치를 다시 채운다 (beforeStep 다음에 불린다)
         this.itemsInCurrentChunk.set(0);
 
         // 테스트 모드: JobParameters 가 유일한 진실의 원천
@@ -169,6 +182,21 @@ public abstract class AbstractPagingItemReader<T, M> implements ItemReader<T>, S
                     testModeContext.mode(), testModeContext.limitRead() ? testModeContext.maxItems() : "없음");
         }
         log.debug("StepExecution captured for {} reader", getEntityName());
+    }
+
+    // ItemStream: 재시작 위치 저장 · 복원
+
+    @Override
+    public void open(@NonNull ExecutionContext executionContext) {
+        restartFrom = executionContext.containsKey(CTX_READ_POSITION) ? executionContext.getInt(CTX_READ_POSITION) : 0;
+        if (restartFrom > 0) {
+            log.info("▶️ {} reader - 재시작: 지난 실행에서 읽은 {}건 다음부터 읽습니다", getEntityName(), restartFrom);
+        }
+    }
+
+    @Override
+    public void update(@NonNull ExecutionContext executionContext) {
+        TestModeContext.putIfChanged(executionContext, CTX_READ_POSITION, readCount);   // 같은 값을 다시 넣으면 dirty 가 풀려 같은 청크의 다른 값이 저장되지 않는다
     }
 
     @Override
@@ -232,7 +260,7 @@ public abstract class AbstractPagingItemReader<T, M> implements ItemReader<T>, S
                 getEntityName(), jobType, dataSource, pageSize);
 
         // 1. JobExecutionContext에서 캐싱된 TotalCount 우선 조회
-        totalCount = getCachedTotalCount();
+        totalCount = restartFrom > 0 ? -1 : getCachedTotalCount();   // 재시작이면 멈추기 전 캐시 대신 다시 센다 (멈춘 사이 바뀐 원천)
 
         // 2. 캐시에 없으면 직접 조회
         if (totalCount <= 0) {
@@ -243,11 +271,20 @@ public abstract class AbstractPagingItemReader<T, M> implements ItemReader<T>, S
         }
 
         if (stepExecution != null && totalCount >= 0) {
+            long before = stepExecution.getExecutionContext().getLong(CTX_READER_TOTAL, -1L);
+            if (restartFrom > 0 && before >= 0 && before != totalCount) {   // offset 으로 이어 읽으므로 멈춘 사이 원천이 바뀌면 빠지거나 겹칠 수 있다
+                log.warn("⚠️ {} reader - 멈춘 사이 원천 건수가 바뀜 ({} → {}). 이어 읽기에서 행이 빠지거나 겹칠 수 있습니다", getEntityName(), before, totalCount);
+                stepExecution.getExecutionContext().putString(CTX_SOURCE_CHANGED, String.format("%,d → %,d", before, totalCount));
+            }
             TestModeContext.putLong(stepExecution, CTX_READER_TOTAL, totalCount);   // 진행률 표시용 (todo-task 39)
         }
 
         if (totalCount > 0) {
-            loadNextPage();
+            if (restartFrom > 0) {
+                resumeAt(restartFrom);
+            } else {
+                loadNextPage();
+            }
         }
 
         initialized = true;
@@ -280,6 +317,24 @@ public abstract class AbstractPagingItemReader<T, M> implements ItemReader<T>, S
         }
 
         return -1;
+    }
+
+    /** 재시작: position 건 다음 행부터 읽도록 페이지 · 건수를 맞춘다 (읽은 건수에 지난 실행분도 포함 - 테스트 모드 제한도 이어서 센다) */
+    private void resumeAt(int position) {
+        currentPage = position / pageSize;
+        readCount = position;
+        currentIterator = null;
+        if (currentPage * pageSize >= totalCount) {
+            return;
+        }
+        List<T> pageData = getPageData(currentPage * pageSize, pageSize);
+        currentPage++;
+        if (pageData != null && !pageData.isEmpty()) {
+            currentIterator = pageData.iterator();
+            for (int i = 0; i < position % pageSize && currentIterator.hasNext(); i++) {
+                currentIterator.next();
+            }
+        }
     }
 
     /*

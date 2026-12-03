@@ -61,7 +61,7 @@
   const CATALOG = /*[[${catalog}]]*/ {};
   const TYPE_LABEL = { SOURCE_UNDEFINED: '원천 미지정(실행 차단)', COLUMN_TODO: '컬럼 매핑 TODO', PK_TODO: 'PK TODO', SORT_KEY_TODO: '정렬키 TODO', TODO: '기타 TODO', MISSING_NOT_NULL_COLUMN: 'INSERT 에 빠진 NOT NULL 컬럼' };
   const JOB_LIMIT = 2000;   // 플러그인당 최근 실행 조회 건수 (서버 상한 5000)
-  let rows = [], jobsByPlugin = {}, truncated = [], sortKey = 'plugin', sortAsc = true;
+  let rows = [], jobsByPlugin = {}, truncated = [], sortKey = 'plugin', sortAsc = true, loadSeq = 0;
 
   /** 동시 n 개까지만 부른다 (플러그인 수십 개를 한꺼번에 부르지 않도록) */
   async function limited(items, n, fn) {
@@ -70,48 +70,97 @@
     return out;
   }
 
-  async function load() {
+  /** jobsOnly: 자동 갱신 - 매핑 요약(빌드 때 스캔한 결과)은 거의 안 바뀌니 실행 이력만 다시 읽는다. 다시 불러오기는 전부 */
+  async function load(jobsOnly) {
     const plugins = Object.keys(CATALOG);
     if (!plugins.length) { $('#list').innerHTML = '<div class="empty">등록된 플러그인이 없습니다.</div>'; return; }
+    jobsOnly = jobsOnly === true && rows.length > 0;
+    const seq = ++loadSeq;   // 다시 불러오기와 자동 갱신이 겹치면 마지막에 시작한 것만 반영
+    const prev = jobsOnly ? new Map(rows.map(r => [rowKey(r), r])) : null, prevJobs = jobsByPlugin;
     let done = 0;
-    $('#list').innerHTML = `<div class="empty loading"><span>불러오는 중… 플러그인 <span id="loadN">0/${plugins.length}</span></span></div>`;
+    if (!rows.length) $('#list').innerHTML = `<div class="empty loading"><span>불러오는 중… 플러그인 <span id="loadN">0/${plugins.length}</span></span></div>`;   // 자동 갱신 때는 목록을 비우지 않고 다 읽은 뒤 바꾼다
     const tick = () => { const n = $('#loadN'); if (n) n.textContent = `${done}/${plugins.length}`; };   // 숫자만 바꿔 스피너가 다시 시작되지 않게
     tick();
     const next = [], nextJobs = {}, nextTrunc = []; let scanAt = null, failed = [];
     await limited(plugins, 4, async (p) => {
       try {
         const [m, jobs] = await Promise.all([
-          get('/api/ui/mapping-status?pluginName=' + encodeURIComponent(p)),
+          jobsOnly ? null : get('/api/ui/mapping-status?pluginName=' + encodeURIComponent(p)),
           get(`/api/report/jobs?pluginName=${encodeURIComponent(p)}&limit=${JOB_LIMIT}`)]);
-        scanAt = scanAt || m.generatedAt;
-        const byTable = new Map((m.tables || []).map(t => [t.tableName, t]));
-        (CATALOG[p] || []).forEach(t => next.push({ plugin: p, table: t, map: byTable.get(t) || null, scanned: m.available !== false }));
+        if (jobsOnly) {
+          (CATALOG[p] || []).forEach(t => { const o = prev.get(p + '|' + t); next.push({ plugin: p, table: t, map: o ? o.map : null, scanned: !!(o && o.scanned) }); });
+        } else {
+          scanAt = scanAt || m.generatedAt;
+          const byTable = new Map((m.tables || []).map(t => [t.tableName, t]));
+          (CATALOG[p] || []).forEach(t => next.push({ plugin: p, table: t, map: byTable.get(t) || null, scanned: m.available !== false }));
+        }
         nextJobs[p] = jobs || [];
         if ((jobs || []).length >= JOB_LIMIT) nextTrunc.push(p);
-      } catch (e) { failed.push(p + ': ' + e.message); (CATALOG[p] || []).forEach(t => next.push({ plugin: p, table: t, map: null, scanned: false })); }
+      } catch (e) {
+        failed.push(p + ': ' + e.message);
+        if (jobsOnly) { (CATALOG[p] || []).forEach(t => next.push(prev.get(p + '|' + t) || { plugin: p, table: t, map: null, scanned: false })); nextJobs[p] = prevJobs[p] || []; }   // 자동 갱신 실패는 이전 값 유지
+        else (CATALOG[p] || []).forEach(t => next.push({ plugin: p, table: t, map: null, scanned: false }));
+      }
       done++; tick();
     });
+    if (seq !== loadSeq) return;
     rows = next; jobsByPlugin = nextJobs; truncated = nextTrunc;
     fillTenants();
-    $('#scanAt').textContent = scanAt ? '(' + fmtDate(scanAt) + ')' : '(스캔 결과 없음 - 빌드 후 확인)';
-    if (failed.length) toast('일부 플러그인을 불러오지 못했습니다: ' + failed.join(' / '), 'err');
+    if (!jobsOnly) $('#scanAt').textContent = scanAt ? '(' + fmtDate(scanAt) + ')' : '(스캔 결과 없음 - 빌드 후 확인)';
+    if (failed.length && !jobsOnly) toast('일부 플러그인을 불러오지 못했습니다: ' + failed.join(' / '), 'err');   // 자동 갱신 실패는 조용히 (다음 주기에 다시)
     applyMode(); render();
   }
 
   const tenantOf = (j) => j.tenantId || j.fullTenantId || '';
   /** 고른 테넌트와 같거나 그 아래 계층인지 ("GRP.C01" 은 "GRP.C01.BIZ.D01.T1" 을 포함) */
   const inTenant = (j, sel) => !sel || tenantOf(j) === sel || tenantOf(j).startsWith(sel + '.');
-  /** 선택한 모드·테넌트 기준으로 테이블마다 마지막 실행을 고른다 (서버 응답은 최신순). 테넌트 수도 센다 */
+  /** 선택한 모드·테넌트 기준으로 테이블마다 마지막 실행을 고른다 (서버 응답은 최신순). 테넌트 수도 센다.
+   *  마지막 실행이 날짜 분할(DIV-) · 시나리오(SCF-) 묶음이면 같은 묶음의 이 테이블 Job 을 모아 r.group 에 합계를 붙인다 */
   function applyMode() {
     const mode = $('#fMode').value, sel = $('#fTenant').value;
-    const latest = {}, tenants = {};
-    Object.entries(jobsByPlugin).forEach(([p, list]) => list.forEach(j => {
-      if (mode && (j.tags || 'NORMAL') !== mode) return;
-      if (!inTenant(j, sel)) return;
-      const k = p + '|' + j.tableName; if (!latest[k]) latest[k] = j;
-      (tenants[k] = tenants[k] || new Set()).add(tenantOf(j));
-    }));
-    rows.forEach(r => { const k = r.plugin + '|' + r.table; r.job = latest[k] || null; r.tenantCount = tenants[k] ? tenants[k].size : 0; });
+    const latest = {}, tenants = {}, byBatch = {}, cut = {};
+    Object.entries(jobsByPlugin).forEach(([p, list]) => {
+      list.forEach(j => {
+        if (mode && (j.tags || 'NORMAL') !== mode) return;
+        if (!inTenant(j, sel)) return;
+        const k = p + '|' + j.tableName; if (!latest[k]) latest[k] = j;
+        (tenants[k] = tenants[k] || new Set()).add(tenantOf(j));
+        if (isGroupBatch(j.batchId)) { const gk = groupKey(k, j); (byBatch[gk] = byBatch[gk] || []).push(j); }
+      });
+      // 이력 조회 상한에 걸린 플러그인: 가장 오래된 행이 속한 묶음은 앞 구간이 잘렸을 수 있다.
+      // 실행 게이트로 한 번에 Job 하나만 돌아 묶음은 시간순으로 이어지므로, 상한 경계에 걸치는 묶음은 가장 오래된 행의 묶음뿐이다
+      const last = list[list.length - 1];
+      if (truncated.includes(p) && last && isGroupBatch(last.batchId)) cut[p + '|' + last.batchId] = true;
+    });
+    rows.forEach(r => {
+      const k = rowKey(r), j = latest[k] || null, gk = j && isGroupBatch(j.batchId) ? groupKey(k, j) : null;
+      r.job = j; r.tenantCount = tenants[k] ? tenants[k].size : 0;
+      r.group = gk ? groupOf(byBatch[gk], j.batchId, !!cut[r.plugin + '|' + j.batchId]) : null;
+    });
+  }
+  const rowKey = (r) => r.plugin + '|' + r.table;
+  /** 묶음 + 테넌트 단위로 모은다 (시나리오가 같은 테이블을 테넌트마다 돌리면 서로 다른 실행이라 더하지 않는다) */
+  const groupKey = (k, j) => k + '|' + j.batchId + '|' + tenantOf(j);
+  /** 묶음 구분은 UI.runKind 와 같은 규칙 (서버 SQL 의 kind 조건과 함께 바뀐다) */
+  const isGroupBatch = (b) => !!b && ['DIVIDE', 'SCENARIO'].includes(UI.runKind(b).key);
+  const srcOf = (j) => j.verdictSource ?? j.sourceRecordCount;
+  /** 묶음 실행(분할 구간들)의 합계. 시나리오는 이 테이블 Job 이 2개 이상일 때만 (분할 없는 시나리오 실행은 지금처럼 1건으로 본다) */
+  function groupOf(jobs, batchId, partial) {
+    const kind = UI.runKind(batchId), div = kind.key === 'DIVIDE';
+    if (!jobs || !jobs.length || (!div && jobs.length < 2)) return null;
+    const list = jobs.slice().reverse();   // 오래된 구간부터
+    const sum = (f) => list.reduce((a, j) => { const v = f(j); return v == null ? a : (a ?? 0) + Number(v); }, null);
+    const states = list.map(runState);
+    const nNg = states.filter(s => s === 'ng').length, nOk = states.filter(s => s === 'ok' || s === 'warn').length;
+    const run = states.includes('running') ? 'running' : nNg && nOk ? 'partial' : nNg ? 'ng' : states.includes('other') ? 'other' : states.includes('warn') ? 'warn' : 'ok';
+    let start = null, end = null;
+    list.forEach(j => { if (j.startTime && (!start || String(j.startTime) < start)) start = String(j.startTime); if (j.endTime && (!end || String(j.endTime) > end)) end = String(j.endTime); });
+    return { batchId, div, kind: kind.label, jobs: list, count: list.length, partial, run, nNg, nOk,
+      bad: list[states.indexOf('ng')] || null, runningJob: list[states.indexOf('running')] || null,
+      lead: list[states.indexOf({ partial: 'ng', ng: 'ng', running: 'running', other: 'other' }[run])] || list[list.length - 1],   // 묶음 결과를 설명하는 구간 (화면 배지 · 복사 공용)
+      source: sum(srcOf), target: sum(j => j.targetRecordCount), diff: sum(j => j.verdictDiff),
+      timeMs: sum(j => j.executionTimeMs), start, end, elapsedMs: start && end ? Math.max(0, new Date(end) - new Date(start)) : null,
+      skip: list.some(j => j.countCheck === 'SKIP'), warning: list.some(j => j.warning) };
   }
   /** 테넌트 선택 목록: 실행 이력에 나온 테넌트와 그 상위 계층 */
   function fillTenants() {
@@ -143,18 +192,28 @@
     return 'other';
   }
   const diffOf = (j) => j && j.verdictDiff != null ? Number(j.verdictDiff) : null;
+  /** 행 단위 값: 분할 묶음이면 묶음 전체, 아니면 마지막 Job */
+  const runOf = (r) => r.group ? r.group.run : runState(r.job);
+  /** 결과 필터·카드: 완료(ok)는 경고 포함, 실패·차단(ng)은 일부 실패 포함 */
+  const runMatches = (r, want) => { const s = runOf(r); return s === want || (want === 'ok' && s === 'warn') || (want === 'ng' && s === 'partial'); };
+  const srcOfRow = (r) => r.group ? r.group.source : (r.job ? srcOf(r.job) : null);
+  const tgtOfRow = (r) => r.group ? r.group.target : (r.job ? r.job.targetRecordCount : null);
+  const diffOfRow = (r) => r.group ? r.group.diff : diffOf(r.job);
+  const timeOfRow = (r) => r.group ? r.group.timeMs : (r.job ? r.job.executionTimeMs : null);
+  const endOfRow = (r) => r.group ? (r.group.run === 'running' ? r.group.runningJob.startTime : r.group.end || r.group.start)
+    : (r.job ? (r.job.endTime || r.job.startTime) : null);   // 실행 중인 묶음은 지금 구간의 시작 (단일 Job 과 같은 규칙)
 
   function filtered() {
     const p = $('#fPlugin').value, m = $('#fMap').value, rs = $('#fRun').value, q = $('#fQ').value.trim().toLowerCase(), st = statesOn();
-    return rows.filter(r => st.includes(stateOf(r)) && (!p || r.plugin === p) && (!m || mapState(r) === m) && (!rs || runState(r.job) === rs || (rs === 'ok' && runState(r.job) === 'warn'))
+    return rows.filter(r => st.includes(stateOf(r)) && (!p || r.plugin === p) && (!m || mapState(r) === m) && (!rs || runMatches(r, rs))
       && (!q || r.table.toLowerCase().includes(q)));
   }
   const SORT = {
     plugin: (r) => r.plugin + '|' + r.table, table: (r) => r.table, state: (r) => ({ ACTIVE: 0, HOLD: 1, EXCLUDED: 2 }[stateOf(r)]) + '|' + r.plugin + '|' + r.table,
     map: (r) => ({ blocked: 0, todo: 1, unknown: 2, clean: 3, excluded: 4 }[mapState(r)] * 1e7 - (r.map ? r.map.incompleteCount : 0)),
-    run: (r) => ({ ng: 0, running: 1, warn: 2, other: 3, none: 4, ok: 5 }[runState(r.job)]),
-    diff: (r) => -Math.abs(diffOf(r.job) ?? 0), time: (r) => -(r.job && r.job.executionTimeMs || 0),
-    end: (r) => r.job ? String(r.job.endTime || r.job.startTime || r.job.createdAt || '') : '',
+    run: (r) => ({ ng: 0, partial: 0.5, running: 1, warn: 2, other: 3, none: 4, ok: 5 }[runOf(r)]),
+    diff: (r) => -Math.abs(diffOfRow(r) ?? 0), time: (r) => -(timeOfRow(r) || 0),
+    end: (r) => r.job ? String(endOfRow(r) || r.job.createdAt || '') : '',
     tenant: (r) => r.job ? tenantOf(r.job) : '~'
   };
   function sorted(list) {
@@ -176,16 +235,82 @@
     const cls = r.map.blocked ? 'BLOCKED' : r.map.incompleteCount ? 'WARNING' : 'COMPLETED';
     return `<a href="#" data-map="${esc(r.plugin)}|${esc(r.table)}" title="${esc(tip || '미완 없음')}\n(누르면 위치 보기)"><span class="badge ${cls}">${esc(label)}</span></a>`;
   }
-  function runCell(j) {
+  const whyLine = (why) => `<div class="small muted" style="max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(why)}">${esc(why)}</div>`;
+  function runCell(r) {
+    const j = r.job;
     if (!j) return '<span class="badge NOT_RUN">미실행</span>';
     const mode = (j.tags || 'NORMAL') !== 'NORMAL' ? ` <span class="badge ${esc(j.tags)}">${esc(j.tags)}</span>` : '';
+    const g = r.group;
+    if (g) {   // 분할 묶음: 마지막 구간이 아니라 묶음 전체 결과
+      const bad = g.bad;
+      const head = g.run === 'partial' ? `<span class="badge PARTIAL" title="구간 ${g.count}개 중 실패·차단 ${g.nNg}개">일부 실패</span>`
+        : statusBadge(g.lead.status, g.run === 'warn');
+      const why = bad ? (bad.blockedReason || bad.errorMessage || bad.message || '') : '';
+      const sub = g.nNg ? `<div class="small t-danger">구간 실패·차단 ${num(g.nNg)} / ${num(g.count)}</div>` : '';
+      return `${head}${mode}${sub}${why ? whyLine(why) : ''}`;
+    }
     const why = j.blockedReason || j.errorMessage || j.message || '';
-    return `${statusBadge(j.status, j.warning)}${mode}${why && runState(j) !== 'ok' ? `<div class="small muted" style="max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(why)}">${esc(why)}</div>` : ''}`;
+    return `${statusBadge(j.status, j.warning)}${mode}${why && runState(j) !== 'ok' ? whyLine(why) : ''}`;
   }
-  function countCell(j) {
+  const diffBadge = (d) => d ? ` <span class="t-danger small" title="판정 차이 (원천 - 적재)">차이 ${num(d)}</span>` : '';
+  const skipBadge = (on) => on ? ' <span class="small muted" title="1:N 등으로 건수 비교 제외">비교 제외</span>' : '';
+  function countCell(r) {
+    const j = r.job, g = r.group;
     if (!j) return '-';
-    const d = diffOf(j);
-    return `${num(j.verdictSource ?? j.sourceRecordCount)} → ${num(j.targetRecordCount)}${d ? ` <span class="t-danger small" title="판정 차이 (원천 - 적재)">차이 ${num(d)}</span>` : ''}${j.countCheck === 'SKIP' ? ' <span class="small muted" title="1:N 등으로 건수 비교 제외">비교 제외</span>' : ''}`;
+    if (g) {
+      const tip = `${g.kind} 구간 ${g.count}개 합계${g.partial ? ' (이력 조회 상한으로 앞 구간 일부가 빠졌을 수 있음)' : ''}${g.run === 'running' ? ' · 실행 중 (끝난 구간까지)' : ''}\n누르면 구간별 상세`;
+      return `<a href="#" data-group="${esc(rowKey(r))}" title="${esc(tip)}">${num(g.source)} → ${num(g.target)} <span class="badge INFO">${g.run === 'running' ? '진행 중 · ' : ''}분할 ${num(g.count)}${g.partial ? '+' : ''}</span></a>${diffBadge(g.diff)}${skipBadge(g.skip)}`;
+    }
+    return `${num(srcOf(j))} → ${num(j.targetRecordCount)}${diffBadge(diffOf(j))}${skipBadge(j.countCheck === 'SKIP')}`;
+  }
+  function timeCell(r) {
+    if (!r.job) return '-';
+    const g = r.group;
+    if (!g) return fmtMs(r.job.executionTimeMs);
+    const tip = `구간 ${g.count}개 실행 시간 합계${g.elapsedMs != null ? `\n첫 시작 ~ 마지막 종료 ${fmtMs(g.elapsedMs)} (구간 사이 대기 포함)` : ''}\n누르면 구간별 상세`;
+    return `<a href="#" data-group="${esc(rowKey(r))}" title="${esc(tip)}" style="display:inline-block;min-width:3em;padding:2px 0;text-align:right">${fmtMs(g.timeMs)}</a>`;   // "4s" 처럼 짧아도 누르기 쉽게
+  }
+
+  /** 분할 묶음 상세 팝업: 그룹 기록(구간 · 미실행 단위)과 Job 결과(원천 · 적재 · 차이 · 소요)를 합쳐 구간마다 한 줄 */
+  async function showGroup(r) {
+    const g = r.group; if (!g) return;
+    let d = null;
+    try { d = await get('/api/migrate/groups/' + encodeURIComponent(g.batchId)); }
+    catch (e) {   // 그룹 기록이 지워졌으면(404) Job 만으로 보여주고, 그 밖의 오류는 알린다
+      if (e.status !== 404 && e.code !== 'GROUP_NOT_FOUND') { toast('구간 정보를 불러오지 못했습니다: ' + e.message, 'err'); return; }
+    }
+    const grp = (d && d.group) || {};
+    const byMig = new Map(g.jobs.map(j => [j.migrationId, j])), used = new Set();
+    const mine = ((d && d.units) || []).filter(u => u.pluginName === r.plugin && u.tableName === r.table);
+    // 이 행의 Job 이 속한 단계만 (시나리오가 같은 테이블을 다른 테넌트 · 단계로도 돌렸으면 그 단위는 뺀다)
+    const steps = new Set(mine.filter(u => byMig.has(u.migrationId)).map(u => u.stepSeq));
+    const units = steps.size ? mine.filter(u => steps.has(u.stepSeq)) : mine;
+    const lines = units.map(u => { const j = u.migrationId ? byMig.get(u.migrationId) || null : null; if (j) used.add(j.migrationId); return { u, j }; })
+      .concat(g.jobs.filter(j => !used.has(j.migrationId)).map(j => ({ u: null, j })));
+    const body = lines.map(({ u, j }, i) => {
+      const range = u && u.rangeStart ? `${esc(UI.ymd(u.rangeStart))} ~ ${esc(UI.ymd(u.rangeEnd))} <span class="muted">(${u.unitSeq}/${u.unitCount})</span>`
+        : u ? '<span class="muted">분할 없음</span>' : `<span class="muted">#${i + 1}</span>`;
+      const st = j ? statusBadge(j.status, j.warning) : UI.unitBadge(u.status);
+      const why = j ? (runState(j) !== 'ok' ? j.blockedReason || j.errorMessage || '' : '') : (u.message || '');
+      const cnt = j ? `${num(srcOf(j))} → ${num(j.targetRecordCount)}` : u.readCount != null ? `<span title="읽기 / 적재">${num(u.readCount)} / ${num(u.writeCount)}</span>` : '-';
+      const ms = j ? j.executionTimeMs : u.durationMs;
+      return `<tr><td class="nowrap mono">${range}</td><td>${st}${why ? `<div class="small t-danger" style="max-width:260px">${esc(why)}</div>` : ''}</td>`
+        + `<td class="nowrap num">${cnt}</td><td class="num">${j && diffOf(j) ? `<span class="t-danger">${num(diffOf(j))}</span>` : ''}</td><td class="num nowrap">${ms != null ? fmtMs(ms) : '-'}</td>`
+        + `<td class="nowrap">${j ? UI.fmtShort(j.startTime) : ''}</td><td class="nowrap">${j ? UI.fmtShort(j.endTime) : ''}</td>`
+        + `<td>${j ? `<a class="small" href="/ui/history?migrationId=${encodeURIComponent(j.migrationId)}">이력</a>` : ''}</td></tr>`;
+    }).join('');
+    const total = `<tr style="border-top:2px solid var(--line-strong);font-weight:600"><td>합계 (${num(g.count)}구간)</td><td></td><td class="nowrap num">${num(g.source)} → ${num(g.target)}</td><td class="num">${g.diff ? `<span class="t-danger">${num(g.diff)}</span>` : ''}</td><td class="num nowrap">${fmtMs(g.timeMs)}</td><td class="nowrap">${g.start ? UI.fmtShort(g.start) : ''}</td><td class="nowrap">${g.end ? UI.fmtShort(g.end) : ''}</td><td></td></tr>`;
+    const planned = units.length > g.count ? ` · 계획 ${num(units.length)}구간 중 ${num(g.count)}구간 실행` : '';
+    const notes = [!d ? '그룹 기록을 찾지 못해 실행 이력만으로 보여줍니다 (구간 날짜 없음).' : '',
+      g.partial ? `이력 조회 상한(플러그인당 최근 ${num(JOB_LIMIT)}건)에 걸려 앞 구간 일부가 합계에서 빠졌을 수 있습니다.` : '',
+      g.run === 'running' ? '실행 중입니다. 합계는 끝난 구간까지입니다.' : ''].filter(Boolean).map(t => `<div class="alert info" style="margin:6px 0">${esc(t)}</div>`).join('');
+    const html = `<div class="inline" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+        <div>${grp.status ? UI.groupBadge(grp.status) + ' ' : ''}<b>${esc(g.kind)}</b> <span class="mono small">${esc(g.batchId)}</span>${grp.name && !g.div ? ' · ' + esc(grp.name) : ''} <span class="small muted">${esc(r.plugin)}</span></div>
+        <div class="small">성공 <b>${num(g.nOk)}</b> · 실패·차단 <b class="t-danger">${num(g.nNg)}</b> · 그 밖 ${num(g.count - g.nOk - g.nNg)}${planned}</div></div>
+      <div class="small muted" style="margin:4px 0">소요는 구간 실행 시간 합계${g.elapsedMs != null ? ` · 첫 시작 ~ 마지막 종료 ${fmtMs(g.elapsedMs)} (구간 사이 대기 포함)` : ''}${g.skip ? ' · 건수 비교 제외 구간 있음' : ''}</div>
+      ${notes}
+      <div style="max-height:60vh;overflow:auto;margin-top:8px"><table class="small list"><tr><th>구간</th><th>결과</th><th class="num">원천 → 적재</th><th class="num">차이</th><th class="num">소요</th><th>시작</th><th>종료</th><th></th></tr>${body}${total}</table></div>`;
+    await UI.confirmModal(`${g.kind} 상세 · ${r.table}`, html, '닫기', null, { wide: true });
   }
   function actions(r) {
     const p = encodeURIComponent(r.plugin), t = encodeURIComponent(r.table);
@@ -204,7 +329,7 @@
     $('#cBlocked').textContent = num(cnt(r => isActive(r) && mapState(r) === 'blocked'));   // 대기 · 제외는 위 건수에서 뺀다
     $('#cTodo').textContent = num(cnt(r => isActive(r) && mapState(r) === 'todo'));
     ['ACTIVE', 'HOLD', 'EXCLUDED'].forEach(k => $('#s' + k).textContent = num(cnt(r => stateOf(r) === k)));
-    const nOk = cnt(r => ['ok', 'warn'].includes(runState(r.job))), nNg = cnt(r => runState(r.job) === 'ng'), nNone = cnt(r => !r.job);
+    const nOk = cnt(r => runMatches(r, 'ok')), nNg = cnt(r => runMatches(r, 'ng')), nNone = cnt(r => !r.job);
     $('#cOk').textContent = num(nOk);
     $('#cNg').textContent = num(nNg);
     $('#cNone').textContent = num(nNone);
@@ -215,11 +340,12 @@
     $('#summary').textContent = `${num(list.length)} / ${num(all)}개 테이블 · 마지막 실행은 ${mode ? mode + ' 실행' : '모든 모드'} · ${sel ? '테넌트 ' + sel : '전체 테넌트'} 기준`
       + (truncated.length ? ` · 실행 이력이 많아 플러그인별 최근 ${num(JOB_LIMIT)}건만 봄: ${truncated.join(', ')}` : '');
     const th = (k, label, tip, cls) => `<th data-sort="${k}" class="${cls || ''}" style="cursor:pointer" title="${tip || '누르면 정렬'}">${label}${sortKey === k ? (sortAsc ? ' ▲' : ' ▼') : ''}</th>`;
-    $('#list').innerHTML = list.length ? `<table class="list"><tr>${th('plugin', '플러그인')}${th('table', '테이블')}${th('state', '상태', '수행 → 대기 → 이관 제외')}${th('map', '매핑', '차단 → 미완 많은 순')}${th('tenant', '테넌트')}${th('run', '마지막 결과', '실패·차단 먼저')}${th('diff', '원천 → 적재', '차이 큰 순')}${th('time', '소요', '오래 걸린 순', 'num')}${th('end', '종료')}<th>동작</th></tr>`
-      + list.map(r => `<tr class="state-${stateOf(r)}"><td class="small">${esc(r.plugin)}</td><td class="mono">${esc(r.table)}</td><td class="nowrap">${stateCell(r)}</td><td>${mapCell(r)}</td><td class="nowrap">${tenantCell(r)}</td><td>${runCell(r.job)}</td><td class="nowrap small">${countCell(r.job)}</td><td class="small num">${r.job ? fmtMs(r.job.executionTimeMs) : '-'}</td><td class="small">${r.job ? UI.fmtShort(r.job.endTime || r.job.startTime) : '-'}</td><td class="nowrap">${actions(r)}</td></tr>`).join('') + '</table>'
+    $('#list').innerHTML = list.length ? `<table class="list"><tr>${th('plugin', '플러그인')}${th('table', '테이블')}${th('state', '상태', '수행 → 대기 → 이관 제외')}${th('map', '매핑', '차단 → 미완 많은 순')}${th('tenant', '테넌트')}${th('run', '마지막 결과', '실패·차단 먼저')}${th('diff', '원천 → 적재', '차이 큰 순 · 분할 이관은 전체 합계 (누르면 구간별 상세)')}${th('time', '소요', '오래 걸린 순 · 분할 이관은 구간 합계 (누르면 구간별 상세)', 'num')}${th('end', '종료')}<th>동작</th></tr>`
+      + list.map(r => `<tr class="state-${stateOf(r)}"><td class="small">${esc(r.plugin)}</td><td class="mono">${esc(r.table)}</td><td class="nowrap">${stateCell(r)}</td><td>${mapCell(r)}</td><td class="nowrap">${tenantCell(r)}</td><td>${runCell(r)}</td><td class="nowrap small">${countCell(r)}</td><td class="small num">${timeCell(r)}</td><td class="small">${r.job ? UI.fmtShort(endOfRow(r)) : '-'}</td><td class="nowrap">${actions(r)}</td></tr>`).join('') + '</table>'
       : '<div class="empty">조건에 맞는 테이블이 없습니다. <button class="btn sm" type="button" id="emptyReset">조건 지우기</button></div>';
     document.querySelectorAll('th[data-sort]').forEach(h => h.onclick = () => { const k = h.dataset.sort; if (sortKey === k) sortAsc = !sortAsc; else { sortKey = k; sortAsc = true; } render(); });
     document.querySelectorAll('a[data-map]').forEach(a => a.onclick = (e) => { e.preventDefault(); const [p, t] = a.dataset.map.split('|'); showMapStatus(p, t); });
+    document.querySelectorAll('a[data-group]').forEach(a => a.onclick = (e) => { e.preventDefault(); const r = rows.find(x => rowKey(x) === a.dataset.group); if (r) showGroup(r); });
     const er = $('#emptyReset'); if (er) er.onclick = reset;
     saveQuery();
   }
@@ -238,11 +364,13 @@
 
   function copyList() {
     const list = sorted(filtered());
-    const lines = [['플러그인', '테이블', '상태', '상태 사유', '매핑', '미완', '테넌트', '마지막 결과', '모드', '원천', '적재', '차이', '소요(ms)', '종료'].join('\t')].concat(list.map(r => {
-      const j = r.job;
+    const lines = [ ['플러그인', '테이블', '상태', '상태 사유', '매핑', '미완', '테넌트', '마지막 결과', '모드', '분할', '원천', '적재', '차이', '소요(ms)', '종료'].join('\t')].concat(list.map(r => {
+      const j = r.job, g = r.group;
+      const result = !j ? '미실행' : g && g.run === 'partial' ? `일부 실패(${g.nNg}/${g.count})` : g ? g.lead.status + (g.run === 'warn' ? '(경고)' : '') : j.status + (j.warning ? '(경고)' : '');
       return [r.plugin, r.table, STATE_LABEL[stateOf(r)], (r.map && r.map.stateReason) || '', { blocked: '실행 차단', todo: '미완 남음', clean: '미완 없음', unknown: '알 수 없음', excluded: '매핑 대상 아님' }[mapState(r)], r.map && mapState(r) !== 'excluded' ? r.map.incompleteCount : '',
-        j ? tenantOf(j) : '', j ? j.status + (j.warning ? '(경고)' : '') : '미실행', j ? (j.tags || 'NORMAL') : '', j ? (j.verdictSource ?? j.sourceRecordCount ?? '') : '', j ? (j.targetRecordCount ?? '') : '',
-        diffOf(j) ?? '', j ? (j.executionTimeMs ?? '') : '', j ? fmtDate(j.endTime || j.startTime) : ''].join('\t');
+        j ? tenantOf(j) : '', result, j ? (j.tags || 'NORMAL') : '', g ? `${g.kind} ${g.count}구간` : '',
+        srcOfRow(r) ?? '', tgtOfRow(r) ?? '',
+        diffOfRow(r) ?? '', timeOfRow(r) ?? '', j ? fmtDate(endOfRow(r)) : ''].join('\t');
     }));
     navigator.clipboard.writeText(lines.join('\n')).then(() => toast(`${list.length}개 테이블을 복사했습니다`, 'ok'), (e) => toast('복사하지 못했습니다: ' + e.message, 'err'));
   }
@@ -300,7 +428,7 @@
   function copyTodo() {
     const list = todoFiltered();
     if (!list.length) { toast('복사할 위치가 없습니다', 'err'); return; }
-    const lines = [['플러그인', '테이블', '유형', '파일', '줄', '내용'].join('\t')].concat(list.map(r => [r.plugin, r.table, TYPE_LABEL[r.type] || r.type, r.file, r.line ?? '', r.text.replace(/\s+/g, ' ').trim()].join('\t')));
+    const lines = [ ['플러그인', '테이블', '유형', '파일', '줄', '내용'].join('\t')].concat(list.map(r => [r.plugin, r.table, TYPE_LABEL[r.type] || r.type, r.file, r.line ?? '', r.text.replace(/\s+/g, ' ').trim()].join('\t')));
     navigator.clipboard.writeText(lines.join('\n')).then(() => toast(`위치 ${num(list.length)}건을 복사했습니다`, 'ok'), (e) => toast('복사하지 못했습니다: ' + e.message, 'err'));
   }
 
@@ -340,7 +468,7 @@
     setStates(CARD[c.dataset.card].fMap ? ['ACTIVE'] : ['ACTIVE', 'HOLD', 'EXCLUDED']);   // 차단 · 미완 건수는 수행 테이블만 센 값
     render();
   });
-  load();
+  load(); UI.every(() => load(true), { now: false });   // 처음엔 전부, GNB 자동 갱신 때는 실행 이력만 (조건 · 정렬은 그대로)
 })();
 </script>
 </body>
