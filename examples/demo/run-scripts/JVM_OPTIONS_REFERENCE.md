@@ -158,23 +158,40 @@
 
 ---
 
-## 🎯 시나리오별 권장 설정
+## 🎯 단계별 권장 설정
 
-### 대용량 배치 처리 (현재 프로젝트)
+최소 · 권장 · 최적 단계는 저장소 루트 [README.md › 시스템 요구 사항](../../../README.md#시스템-요구-사항)과 [README.md › 사양 · 단계별 설정](README.md#-사양--단계별-설정)과 같은 값입니다. 힙 말고 Writer 스레드 · 커넥션 풀 · 큐 용량도 단계에 맞춰 함께 바꿉니다.
+
+### 최소 (RAM 4GB, 2코어: 데모 · 개발)
+```bash
+-Xms2g -Xmx2g
+-XX:+UseZGC                         # 실행 스크립트 기본. 힙 2GB 이하라면 -XX:+UseG1GC 도 괜찮다
+-XX:+HeapDumpOnOutOfMemoryError
+-XX:+ExitOnOutOfMemoryError
+# 함께: writer-thread-count=2 · queue.capacity=100000 · 소스 풀 4 · 타겟 풀 4
+```
+
+### 권장 (RAM 8GB, 4코어: 리허설 · 중간 규모 본 이관)
+```bash
+-Xms4g -Xmx4g                       # 4g~6g
+-XX:+UseZGC
+-XX:+HeapDumpOnOutOfMemoryError
+-XX:+ExitOnOutOfMemoryError
+-Xlog:gc*:file=logs/gc.log:time,uptime,level,tags:filecount=5,filesize=10m
+# 함께: writer-thread-count=4 · queue.capacity=500000 · 소스 풀 6 · 타겟 풀 8
+```
+
+### 최적 (RAM 24GB+, 8코어+: 수억 건 대용량 본 이관, 실행 스크립트 기본값)
 ```bash
 -Xms16g -Xmx16g
 -XX:+UseZGC
 -XX:+HeapDumpOnOutOfMemoryError
 -XX:+ExitOnOutOfMemoryError
 -Xlog:gc*:file=logs/gc.log:time,uptime,level,tags:filecount=5,filesize=10m
+# 함께: writer-thread-count=6 · queue.capacity=1000000 · 소스 풀 8 · 타겟 풀 12~20
 ```
 
-### 메모리 제한 환경 (4GB 이하)
-```bash
--Xms2g -Xmx4g
--XX:+UseG1GC
--XX:MaxGCPauseMillis=100
-```
+> 컨테이너는 `-Xms/-Xmx` 대신 `-XX:MaxRAMPercentage=70.0` 으로 힙을 정합니다. 단계별 `APP_MEM_LIMIT` 은 최소 3g · 권장 6g~8g · 최적 23g 입니다.
 
 ### 개발/테스트 환경
 ```bash

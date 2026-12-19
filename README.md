@@ -16,7 +16,7 @@ Spring Batch 위에서 소스 DB 를 읽고, SQL 과 Java 로 바꾸고, 타겟 
 ![Spring Boot 3.2](https://img.shields.io/badge/Spring%20Boot-3.2-6db33f.svg)
 ![Status](https://img.shields.io/badge/status-0.x%20(beta)-yellow.svg)
 
-[빠른 시작](#빠른-시작) · [첫 이관 만들기](#첫-이관-만들기) · [문서](#문서) · [기여](#기여)
+[시스템 요구 사항](#시스템-요구-사항) · [빠른 시작](#빠른-시작) · [첫 이관 만들기](#첫-이관-만들기) · [문서](#문서) · [기여](#기여)
 
 </div>
 
@@ -60,6 +60,115 @@ Georu 는 실제 이관 프로젝트 두 곳(Oracle → MySQL, MSSQL → MySQL)�
 **도구**
 - 이관 설계: TOBE 정의 xlsx → 코드 초안 zip, 이름 기준 관계 분석, 매핑 정의서 초안.
 - 엑셀 이관: 타겟 컬럼 형식의 xlsx · csv 를 올려 같은 파이프라인으로 적재.
+
+## 시스템 요구 사항
+
+앱은 JVM 하나로 돕니다. 사양은 소스 · 타겟 DB 를 뺀 **앱 서버 1대** 기준입니다. 데모처럼 DB 를 같은 PC 의 Docker 로 띄우면 아래 [데모 환경](#데모-환경-docker) 만큼 더 필요합니다.
+
+**하드웨어**
+
+| 구분 | 최소 | 권장 | 최적 |
+|---|---|---|---|
+| 용도 | 데모 · 개발 · 플러그인 시험 | 리허설 · 중간 규모 본 이관 | 수억 건 대용량 본 이관 |
+| CPU | 2코어 | 4코어 | 8코어 이상 |
+| 메모리(RAM) | 4GB | 8GB | 24GB 이상 |
+| 디스크 여유 | 5GB | 20GB SSD | 50GB 이상 SSD |
+| 네트워크(앱↔DB) | 100Mbps | 1Gbps | 1Gbps 이상 · 같은 데이터센터 |
+
+**단계별 설정값**
+
+하드웨어 단계에 맞춰 아래 값을 함께 바꿉니다. 실행 스크립트(`examples/demo/run-scripts/*`) · `docker/.env` 의 주석에도 같은 표가 있습니다. 값을 바꿀 때는 이 표와 그 주석을 같이 고치세요.
+
+| 항목 | 설정 키 | 최소 | 권장 | 최적 |
+|---|---|---|---|---|
+| JVM 힙 (`-Xms` = `-Xmx`) | 실행 스크립트 HEAP 인자 | `2g` | `4g`~`6g` | `16g` (스크립트 기본값) |
+| 컨테이너 메모리 한도 | `APP_MEM_LIMIT` (힙 = 한도 × 70%) | `3g` (기본값) | `6g`~`8g` | `23g` |
+| Writer 스레드 `W` | `georu.batch.queue.writer-thread-count` | 2 | 4 (기본값) | 6 (`prd` 기본값) |
+| 큐 용량 | `georu.batch.queue.capacity` | 100,000 | 500,000 (기본값) | 1,000,000 |
+| flush 건수 (스레드당) | `georu.batch.queue.flush-size` | 2,000 | 5,000 (기본값) | 5,000 |
+| 배치 INSERT 단위 | `georu.batch.queue.batch-insert-size` | 500 | 500 (기본값) | 1,000 |
+| 청크 크기 | 실행 요청의 `chunkSize` | 200 | 200 (기본값) | 500~1,000 |
+| fetch 크기 | `georu.datasource.<소스>.mybatis.configuration.default-fetch-size` · Oracle `defaultRowPrefetch` | 1,000 | 1,000 (기본값) | 1,000 (청크 크기 이상) |
+| 소스 풀 (`J×2+2`) | `georu.datasource.<소스>.hikari.maximum-pool-size` | 4 | 6 | 8 |
+| 타겟 풀 (`J×W+2`) | `georu.datasource.<타겟>.hikari.maximum-pool-size` | 4 | 8 | 12~20 |
+| 운영 저장소 풀 | `georu.datasource.operation.hikari.maximum-pool-size` | 5 (기본값) | 5 (기본값) | 8 |
+| 엑셀 셀 상한 | `georu.excel.xlsx-max-cells` | 500,000 (기본값) | 1,000,000 | 3,000,000 |
+
+- `J` 는 동시에 도는 이관 수입니다. 실행 게이트 때문에 늘 1입니다. 풀은 식으로 나온 값에 여유를 조금 더한 크기입니다. 데모 프로파일 기본값은 `docker` 소스 4 · 타겟 8, `dev` 6 · 12, `prd` 8 · 20 입니다.
+- **W 를 바꾸면 타겟 풀도 같이 바꿉니다.** 타겟 풀이 `W+2` 보다 작으면 Writer 가 커넥션을 기다립니다. 타겟 DB 의 `max_connections` 는 모든 풀 합계보다 커야 합니다. 배치 INSERT 를 1,000 으로 올리면 MySQL `max_allowed_packet`(데모 64M)도 확인하세요.
+- 청크를 키우면 페이지 조회 횟수와 청크 기록 행 수가 줄어 빨라집니다. 대신 실패했을 때 다시 돌리는 단위도 커집니다.
+- 엑셀 셀 상한은 힙 2GB 에 50만 셀이라는 기본 기준을 힙에 비례해 늘린 값입니다. 경고 기준 `xlsx-recommended-cells`(기본 20만)도 같은 비율로 올리세요.
+- 같은 단계라도 행이 넓으면(CLOB · 긴 문자열) 큐 용량을 한 단계 낮추세요. 확인하는 식은 [아래](#큐-writer--스케줄러를-켤-때)에 있습니다.
+
+**설정을 넣는 곳**: 운영에서는 프로파일 yml(`application-<프로파일>.yml`)에 적습니다. 한 번만 바꿔 볼 때는 환경변수 `SPRING_APPLICATION_JSON` 을 씁니다.
+
+```bash
+SPRING_APPLICATION_JSON='{"georu":{"batch":{"queue":{"writer-thread-count":6}},"datasource":{"target-m":{"hikari":{"maximum-pool-size":12}}}}}' \
+  ./run-scripts/run-local.sh prd 16g
+```
+
+**이 숫자가 나온 이유**
+
+- **CPU**: 이관 1건이 돌 때 Reader 1개, Writer `W`개(`georu.batch.queue.writer-thread-count`), ZGC 의 동시 수집 스레드가 함께 움직입니다. 실행 게이트 때문에 이관은 한 번에 하나뿐이므로, 코어는 `W + 2` 정도면 충분합니다.
+- **메모리**: Reader 와 Writer 사이 큐(`georu.batch.queue.capacity`, 기본 50만 건)가 힙에 올라갑니다. 행이 크거나 타겟이 느리면 큐가 차므로 힙이 가장 먼저 모자랍니다. 엑셀(xlsx) 업로드는 POI 가 워크북 전체를 메모리에 올립니다. 기본 상한 `xlsx-max-cells: 500000` 은 힙 약 2GB 를 기준으로 잡은 값이니, 힙을 늘리면 이 값도 맞춰 올리세요.
+- **RAM 과 힙의 차이**: 힙 밖에서도 메타스페이스, 스레드 스택, JDBC 버퍼가 메모리를 씁니다. RAM 은 힙의 1.5배 이상으로 잡으세요. 컨테이너는 `-XX:MaxRAMPercentage=70.0` 으로 한도의 70%를 힙으로 씁니다.
+- **디스크**: `-XX:+HeapDumpOnOutOfMemoryError` 가 켜져 있어 OOM 이 나면 **힙 크기만 한 덤프 파일**이 `logs/` 에 생깁니다. 여기에 GC · 앱 로그, 보고서 내보내기(`data/exports`, 72시간 보관), 엑셀 업로드 파일, 내장 H2 운영 저장소까지 쌓이므로 힙의 2배 이상을 비워 두세요.
+- **네트워크 · DB**: 처리 속도는 앱보다 DB 와 네트워크 지연에서 갈립니다. 대용량이면 앱을 DB 와 같은 망에 두세요. 커넥션 풀은 소스 `J×2+2`, 타겟 `J×W+2`(J=1) 이상으로 잡습니다.
+
+### 큐 Writer · 스케줄러를 켤 때
+
+위 표는 데모 설정과 같이 **큐 Writer 켬 · 스케줄러 끔**을 기준으로 잡았습니다. 두 기능을 켜고 끄면 기준이 이렇게 달라집니다.
+
+| 설정 | 사양에 주는 영향 | 바뀌는 기준 |
+|---|---|---|
+| 큐 Writer 켬 `georu.batch.queue.enabled=true` (데모 기본값, 코드 기본값은 `false`) | Reader 와 Writer `W`개가 따로 돌아 CPU · 메모리 · 타겟 커넥션을 가장 많이 씁니다 | 위 표 그대로. 힙은 아래 식으로 확인합니다 |
+| 큐 Writer 끔 | 청크(200건)를 읽은 스레드가 바로 씁니다. 큐가 없고 Writer 스레드도 없습니다 | 한 단계 낮춰도 됩니다(권장 → 2코어 · 힙 2GB). 대신 느려지고, 아래 기능이 빠집니다 |
+| 스케줄러 켬 `georu.scheduler.enabled=true` (`prd` 기본값) | 실행 게이트 때문에 이관은 여전히 한 번에 하나뿐입니다. 순간 최대 사용량은 그대로입니다 | CPU · 힙은 그대로입니다. 오래 켜 두는 만큼 **디스크 · 운영 저장소**와 **처리 속도** 기준이 올라갑니다 |
+
+**큐 Writer 를 켰을 때 필요한 힙**
+
+```
+필요 힙 ≈ 1GB(앱 기본) + (capacity + W × flush-size × 2) × 행 하나의 힙 크기
+기본값   = 1GB + (500,000 + 4 × 5,000 × 2) × 1~2KB ≈ 1.5 ~ 2.1GB
+```
+
+행 하나는 보통 1~2KB 이고, CLOB · 긴 문자열이 많은 넓은 행은 5KB 를 넘습니다. 넓은 테이블을 옮기거나 힙이 2GB 뿐이면 `georu.batch.queue.capacity` 를 10만 건 정도로 줄이세요. 큐가 가득 차면 Reader 가 자리가 날 때까지 기다리므로(back-pressure), 타겟이 받아 주는 속도만 충분하면 처리 속도는 크게 떨어지지 않습니다. 다만 **30초 동안 자리가 나지 않으면 Step 이 실패**합니다(`Queue offer timeout`). 타겟이 느려 이 오류가 나면 capacity 를 줄이기보다 Writer 를 늘리거나 타겟 부하를 먼저 보세요. Writer 를 늘리면 타겟 커넥션 풀(`J×W+2`)과 타겟 DB 부하도 같이 늘어납니다.
+
+**큐 Writer 를 끄면 빠지는 것**: 아래 기능은 큐 Writer 위에서만 동작하므로, 운영 본 이관에서는 켜 두는 것을 권합니다.
+- 타겟 키 거르기: 빠진 행 채우기, 연결이 끊겨 다시 시도할 때 이미 들어간 행 건너뛰기
+- 적재 자동 재시도(`write-retry-*`)
+- 미적재 건수를 확인해 Step 을 FAILED 로 처리하기(`fail-fast`)
+
+**스케줄러를 켰을 때**
+- 재개 스케줄러는 주기(기본 10분)마다 운영 저장소에서 멈춘 Job 을 찾습니다. CPU 는 거의 쓰지 않습니다. 다만 테이블이 많고 운영 저장소가 느리면 확인 시간이 길어지고, 2초를 넘기면 경고 로그가 남습니다.
+- 사람 없이 며칠씩 켜 두게 됩니다. 그동안 청크 기록, 시스템 지표(5분마다 1행), 로그가 쌓이므로 **디스크를 권장 이상(20GB+)** 으로 잡으세요. 운영 저장소는 내장 H2 보다 외부 MySQL(`prd` 방식)을 권합니다.
+- 시간 윈도우와 함께 쓰면 **허용 시간대 안에 끝낼 처리량**이 사양을 정합니다. 예를 들어 21:00~08:00(11시간) 안에 끝내야 하는 양이 권장 사양의 처리량을 넘으면 최적 사양으로 올리거나 Writer 를 늘리세요. 단, 타겟 DB 가 받쳐 줘야 합니다.
+- 앱이 계속 떠 있어야 합니다. Linux 서버(systemd · 컨테이너 `restart: unless-stopped`)를 권장합니다. 노트북처럼 절전 모드로 들어가는 PC 에서는 쓰지 마세요.
+
+### 운영체제별
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| OS | Windows 10 22H2 · 11 (64비트), Windows Server 2019 이상 | x86_64 · arm64, glibc 기반 배포판(Ubuntu 22.04+, RHEL/Rocky 8+ 등) | macOS 13 이상 (Apple Silicon · Intel) |
+| JDK | Temurin 17 (17.0.21 이상) | Temurin 17 (17.0.21 이상) | Temurin 17 (17.0.21 이상) |
+| 실행 | `run-local.ps1`(권장) · `run-local.bat` | `run-local.sh` · Docker | `run-local.sh` · Docker |
+| Docker | Docker Desktop + **WSL2 백엔드** | Docker Engine 24+ · Compose v2 | Docker Desktop (또는 OrbStack · Colima) |
+| 운영 서버 | 가능 | **권장** | 개발 · 데모 용도 권장 |
+
+- **Windows**: `run-docker.sh` 는 Bash 스크립트라 WSL2 나 Git Bash 에서 실행합니다. 실행 스크립트의 기본 힙이 16GB 이므로 RAM 이 적으면 `-HeapSize 4g` 처럼 줄여서 띄우세요. 콘솔 한글이 깨지면 `chcp 65001` 을 먼저 실행합니다.
+- **Linux**: 운영에 가장 알맞습니다. 힙이 16GB 이상이면 Large Pages(`-XX:+UseLargePages`)를 켤 수 있습니다. 컨테이너로 띄울 때는 `mem_limit`(기본 3g)을 원하는 힙 ÷ 0.7 로 올리세요.
+- **macOS**: Docker Desktop 의 메모리 한도(설정 › Resources)가 컨테이너 합계보다 커야 합니다. Apple Silicon 에서도 Oracle(`gvenzl/oracle-free`) · MySQL · 앱은 네이티브로 돕니다. 여러 DB 예제의 `mssql-init` 만 amd64 에뮬레이션이라 느립니다.
+
+### 데모 환경 (Docker)
+
+데모를 한 PC 에서 돌릴 때 컨테이너 메모리 한도의 합입니다. 이 값에 OS 와 Docker 자체가 쓰는 양을 더해 RAM 을 잡으세요.
+
+| 구성 | 컨테이너 한도 합계 | 권장 RAM | 디스크 여유 |
+|---|---|---|---|
+| 기본 데모 (앱 3g + Oracle 3g + MySQL 1g) | 약 7GB | 8GB 이상 (Docker 에 7GB 이상 할당) | 15GB |
+| 여러 DB 예제 포함 (`xdb`: + PostgreSQL · SQL Server · MariaDB) | 약 10GB | 16GB 이상 | 20GB |
+
+디스크에는 이미지(Oracle Free 약 2GB 포함), Gradle 빌드 캐시, DB 볼륨이 들어갑니다. 빌드는 Gradle JVM 에 2GB(`org.gradle.jvmargs=-Xmx2g`)를 씁니다.
 
 ## 빠른 시작
 

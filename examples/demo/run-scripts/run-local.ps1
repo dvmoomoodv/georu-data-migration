@@ -6,6 +6,39 @@
 #        .\run-scripts\run-local.ps1 -Profile dev
 #        .\run-scripts\run-local.ps1 -JarPath "custom-path.jar"
 # ============================================================================
+# ----------------------------------------------------------------------------
+# Sizing tiers (one app server, source/target DBs excluded)
+#   Same values as the root README.md 'System requirements' section. When changing, update README and all run scripts
+#
+#   Item                 Setting key                                          Minimum    Recommended  Optimal
+#   Use                  -                                                    demo/dev   rehearsal    large migration
+#   CPU / RAM            -                                                    2c / 4GB   4c / 8GB     8c+ / 24GB+
+#   Free disk            -                                                    5GB        20GB SSD     50GB+ SSD
+#   JVM heap (Xms=Xmx)   HEAP argument of this script                         2g         4g~6g        16g (default)
+#   Container memory     APP_MEM_LIMIT (heap = limit x 70%)                   3g (def)   6g~8g        23g
+#   Writer threads W     georu.batch.queue.writer-thread-count                2          4 (default)  6
+#   Queue capacity       georu.batch.queue.capacity                           100000     500000 (def) 1000000
+#   Flush size           georu.batch.queue.flush-size                         2000       5000 (def)   5000
+#   Batch insert size    georu.batch.queue.batch-insert-size                  500        500 (def)    1000
+#   Chunk size           chunkSize field of the run request                   200        200 (def)    500~1000
+#   Fetch size           georu.datasource.<source>.mybatis.configuration.default-fetch-size  1000  1000 (def)  1000
+#   Source pool (J*2+2)  georu.datasource.<source>.hikari.maximum-pool-size   4          6            8
+#   Target pool (J*W+2)  georu.datasource.<target>.hikari.maximum-pool-size   4          8            12~20
+#   Operation pool       georu.datasource.operation.hikari.maximum-pool-size  5 (def)    5 (def)      8
+#   Excel cell limit     georu.excel.xlsx-max-cells                           500000     1000000      3000000
+#
+#   - J = concurrent runs = 1 (execution gate). When changing W, change the target pool too. Target DB max_connections >= sum of pools
+#   - Keep heap <= 2/3 of RAM. Heap needed ~= 1GB + (capacity + W x flush-size x 2) x row size (1~2KB, wide rows 5KB+)
+#   - Queue writer off (georu.batch.queue.enabled=false): W / queue settings unused, one tier lower is fine.
+#       But key filter (fill missing rows), write retry and unwritten-row check are lost: keep it on for real migrations
+#   - Scheduler (georu.scheduler.enabled) does not raise peak sizing (one run at a time). It runs unattended for long:
+#       leave room for disk / operation store, and pick the tier by throughput needed inside the allowed time window
+#   - On OOM, logs/heapdump.hprof is written at heap size. Keep free disk >= heap x 2
+#   - Put setting keys in the profile yml (application-<profile>.yml). For a one-off try, use the env var
+#       SPRING_APPLICATION_JSON='{"georu":{"batch":{"queue":{"writer-thread-count":6}}}}'
+#   - This script's 16g HEAP default is the 'Optimal' tier. With less than 24GB RAM, lower it:
+#       Minimum .\run-scripts\run-local.ps1 -HeapSize 2g   Recommended .\run-scripts\run-local.ps1 -HeapSize 4g
+# ----------------------------------------------------------------------------
 
 param(
     [string]$Profile = "local",
